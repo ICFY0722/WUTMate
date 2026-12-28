@@ -60,7 +60,8 @@ class CampusArrivalTest {
             academic.start()
             until{office(retry).size==1}
             assertTrue(SchoolNetworkReceiver.registered(app))
-            until{office(AcademicSync.WATCH).size==1}
+            until{office(AcademicSync.WATCH).size==1 && office(Jobs.PORTAL_WATCH).size==1}
+            assertTrue(SchoolNetworkReceiver.registered(app,portal=true))
             delay(1500)
             assertTrue(office(arrival).isEmpty())
             assertTrue(pending().isEmpty())
@@ -74,9 +75,11 @@ class CampusArrivalTest {
             until{office(arrival).isEmpty() && office(retry).isEmpty() && office(AcademicSync.ARRIVAL).isEmpty()}
             assertFalse(SchoolNetworkReceiver.registered(app))
             until{office(AcademicSync.WATCH).isEmpty()}
+            assertTrue(SchoolNetworkReceiver.registered(app,portal=true))
             assertEquals(f,intranetPage.at(app.store.load()))
             app.store.update{it.subscribe(listOf(intranetPage),false)}
-            until{pending().isEmpty()}
+            until{pending().isEmpty() && office(Jobs.PORTAL_WATCH).isEmpty()}
+            assertFalse(SchoolNetworkReceiver.registered(app,portal=true))
             assertTrue(app.store.load().messages.isEmpty())
         } finally {
             try {academic.clear();app.store.update{old}} finally {wifi("disable")}
@@ -128,5 +131,85 @@ class ColdArrivalTest {
         }
         assertFalse(SchoolNetworkReceiver.registered(app))
         assertTrue(queued(AcademicSync.ARRIVAL).isEmpty())
+    }
+}
+
+// Two separate instrumentation invocations with a real host-driven reboot between them.
+// The fixture contains no cookies or credentials. The host disconnects within the cooldown.
+@RunWith(AndroidJUnit4::class)
+class RebootArrivalTest {
+    private val backup="lab-boot-portal"
+    private val previous="lab-boot-work"
+    private fun guard(){
+        assumeTrue(InstrumentationRegistry.getArguments().getString("bootLab")=="WUT17")
+        isolated()
+        check(app.getSystemService(ConnectivityManager::class.java).activeNetwork==null)
+    }
+    private fun jobs(name:String)=WorkManager.getInstance(app).getWorkInfosForUniqueWork(name).get()
+    private fun live(name:String)=jobs(name).filter{!it.state.isFinished}
+
+    @Test fun armOffline()=runBlocking<Unit>{
+        guard()
+        val data=app.store.load()
+        check(data.feeds.none{it.enabled} && !data.iwut.enabled && !data.capture.listener && !data.ai.autoAnalyze)
+        val vault=cn.wutmate.data.Vault(app)
+        check(!vault.contains(AcademicSync.STORE_KEY) && !vault.contains(backup) && app.lanGranted())
+        val json=kotlinx.serialization.json.Json
+        val portal=intranetPage
+        val original=data.feeds.find{it.id==portal.feed().id}
+        vault.set(backup,original?.let{json.encodeToString(Feed.serializer(),it)}?:"absent")
+        vault.set(previous,"ids:"+jobs(Jobs.RESTORE).joinToString(","){it.id.toString()})
+        val stamp=now()
+        val s=AcademicSnapshot(owner="boot-fixture",term="test",auto=true,timetableRevision=4,
+            lastCalendarCheck=stamp,attempt=stamp,lessonTime=stamp,examTime=stamp,gradeTime=stamp)
+        vault.set(AcademicSync.STORE_KEY,json.encodeToString(AcademicSnapshot.serializer(),s))
+        app.store.update{
+            val subscribed=it.subscribe(listOf(portal),true)
+            subscribed.feed(portal.at(subscribed).copy(lastAttempt=stamp,lastOk=stamp))
+        }
+        Jobs.restore(app)
+        assertTrue(live(AcademicSync.ARRIVAL).isEmpty())
+        assertTrue(live(Jobs.ARRIVAL).isEmpty())
+        assertEquals(1,live(AcademicSync.WATCH).size)
+        assertEquals(1,live(Jobs.PORTAL_WATCH).size)
+    }
+
+    @Test fun verifyAndClear()=runBlocking<Unit>{
+        guard()
+        val vault=cn.wutmate.data.Vault(app)
+        val original=vault.read(backup)
+        val prior=vault.read(previous)
+        check(original.isNotBlank() && prior.startsWith("ids:"))
+        app.academic.start()
+        val s=app.academic.state.value
+        check(s.owner=="boot-fixture")
+        try{
+            assertTrue(jobs(Jobs.RESTORE).any{
+                it.id.toString() !in prior && it.state==androidx.work.WorkInfo.State.SUCCEEDED &&
+                    it.outputData.getBoolean("boot",false)
+            })
+            val feed=intranetPage.at(app.store.load())
+            assertTrue(feed.enabled && feed.failure.isEmpty())
+            assertEquals(s.attempt,feed.lastAttempt)
+            assertEquals(s.gradeTime,s.attempt)
+            for(name in listOf(AcademicSync.ARRIVAL,Jobs.ARRIVAL)){
+                val work=live(name).single()
+                assertEquals(0,work.runAttemptCount)
+                assertTrue(work.initialDelayMillis>8000L)
+            }
+        }finally{
+            app.academic.clear()
+            app.store.update{d->
+                if(original=="absent")d.copy(feeds=d.feeds.filterNot{it.id==intranetPage.feed().id})
+                else d.feed(kotlinx.serialization.json.Json.decodeFromString(Feed.serializer(),original))
+            }
+            vault.erase(backup)
+            vault.erase(previous)
+        }
+        Jobs.restore(app)
+        for(name in listOf(AcademicSync.ARRIVAL,Jobs.ARRIVAL,AcademicSync.WATCH,Jobs.PORTAL_WATCH))
+            assertTrue(live(name).isEmpty())
+        assertFalse(SchoolNetworkReceiver.registered(app))
+        assertFalse(SchoolNetworkReceiver.registered(app,portal=true))
     }
 }

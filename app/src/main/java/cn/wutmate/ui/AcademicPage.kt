@@ -119,7 +119,7 @@ internal suspend fun Hub.showOfficeImport(){
     var alertAfterLan by rememberSaveable{mutableStateOf(false)}
     val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){ok->
         version++
-        if(ok)u.change("已授权本地网络",{Jobs.enqueueDue(u.app,false)}){s->
+        if(ok)u.change("已授权本地网络",{Jobs.localGranted(u.app)}){s->
             val feed=intranetPage.at(s)
             if(feed.enabled)s.feed(feed.copy(lastAttempt=0,failure="")) else s
         }else u.toast("教务登录仍可使用，校内通知可稍后授权")
@@ -194,7 +194,7 @@ internal suspend fun Hub.showOfficeImport(){
                     }else Action(if(s.expired)"重新登录" else "登录学校账号",R.drawable.ic_shield_check,Modifier.fillMaxWidth()){login()}
                 }else{
                     Lead(s.term+" 学期")
-                    Toggle("自动同步教务",s.auto,"连上校园网后自动核对课表和考试，平时约每 3 小时同步。从最近任务划掉应用后仍可触发。系统省电可能延后，强行停止后需重新打开。"){v->
+                    Toggle("自动同步教务",s.auto,"重启后首次解锁，自动恢复同步。连上校园网后核对课表、考试和成绩，平时约每 3 小时检查。省电可能延后，强行停止后需重新打开。"){v->
                         u.work{sync.automatic(v)}
                     }
                     if(s.periodicAllowed() && s.hasCalendarBacklog()){

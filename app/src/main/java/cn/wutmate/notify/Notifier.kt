@@ -258,7 +258,7 @@ class AlertReceiver:BroadcastReceiver() {
         app.scope.launch {
             try {
                 if(intent.action==Intent.ACTION_BOOT_COMPLETED || intent.action==Intent.ACTION_MY_PACKAGE_REPLACED)
-                    app.academic.renewNetworkListener()
+                    runCatching{cn.wutmate.sources.Jobs.enqueueRestore(app,intent.action==Intent.ACTION_BOOT_COMPLETED)}
                 app.notifier.handle(intent)
                 cn.wutmate.widgets.Widgets.request(app)
             }

@@ -105,6 +105,7 @@ object CampusSync {
             if(force && previous.lastAttempt>since && previous.lastAttempt<=now())
                 return@withLock Outcome(previous.failure.ifBlank{previous.report},previous.failure.isBlank())
             val local=page?.localOnly==true
+            val handle=if(local)app.getSystemService(ConnectivityManager::class.java).activeNetwork?.networkHandle?:0L else 0L
             val pending=page?.let{state.pendingQuotes(it,now())}.orEmpty()
             val grants=if(local && pending.isNotEmpty())state.webFeeds().filter{it.detailed}.map{it.id}.toSet() else emptySet()
             suspend fun checkGrant() {
@@ -129,7 +130,7 @@ object CampusSync {
                 checkGrant()
                 val data=app.store.update {s->
                     if(previous !in s.feeds)throw Changed()
-                    s.applySync(previous,batch,now())
+                    s.applySync(previous.copy(lastCampusRoute=handle),batch,now())
                 }
                 Outcome(data.feeds.first{it.id==id}.report,true)
             }catch(e:CancellationException){throw e}
@@ -145,7 +146,7 @@ object CampusSync {
                 }
                 app.store.update {s->
                     if(previous !in s.feeds)s else {
-                        val failed=s.feed(previous.copy(lastAttempt=now(),failure=why))
+                        val failed=s.feed(previous.copy(lastAttempt=now(),failure=why,lastCampusRoute=handle))
                         if(previous.failure==why || local)failed else failed.issue("${previous.title} · $why")
                     }
                 }

@@ -78,7 +78,7 @@ internal fun List<Feed>.syncSummary():String {
     var permissionVersion by remember {mutableIntStateOf(0)}
     val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){ok->
         permissionVersion++
-        if(ok)u.change("已授权，正在检查校园网",{Jobs.enqueueDue(u.app,false)}){s->
+        if(ok)u.change("已授权，正在检查校园网",{Jobs.localGranted(u.app)}){s->
             val f=campusPages.first{it.localOnly}.at(s)
             if(f.enabled)s.feed(f.copy(lastAttempt=0,failure="")) else s
         } else u.toast("校内栏目暂不可用，其他栏目仍会同步")

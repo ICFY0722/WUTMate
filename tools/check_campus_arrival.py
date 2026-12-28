@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 import time
 
 from test_device import Device, require
@@ -65,7 +66,65 @@ def cold_arrival(lab: Device) -> None:
     print("PASS background process wake and persisted unique academic work", flush=True)
 
 
-def verify(lab: Device) -> None:
+def reboot_arrival(lab: Device) -> None:
+    """Only disposable WUT17. Do not invoke any app component between boot and disconnect."""
+    offline(lab)
+    require(lab.api == 37, "WUT17 only")
+    old = int(lab.shell("settings get global boot_count"))
+    start = time.monotonic()
+    before = int(lab.shell("date +%s"))
+    lab.run(["RebootArrivalTest#armOffline"], "-e bootLab WUT17")
+    try:
+        # Clear the instrumentation stop state before reboot, while still offline.
+        lab.shell("am start -W -n cn.wutmate.debug/cn.wutmate.MainActivity")
+        lab.shell("input keyevent KEYCODE_HOME")
+        time.sleep(3)
+        lab.verify()
+        lab.adb("reboot")
+        for _ in range(90):
+            time.sleep(1)
+            try:
+                if lab.shell("getprop sys.boot_completed", 4) == "1" and int(
+                        lab.shell("settings get global boot_count", 4)) > old:
+                    break
+            except (subprocess.SubprocessError, ValueError):
+                continue
+        else:
+            raise RuntimeError("WUT17 did not complete a new boot")
+        lab.verify()
+        lab.shell("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard")
+        for _ in range(25):
+            requests = lab.shell("dumpsys connectivity")
+            live = [line for line in requests.splitlines() if line.strip().startswith("uid/pid:")
+                    and "PendingIntent" in line and "cn.wutmate.debug broadcastIntent" in line]
+            if len(live) >= 2:
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError("Both network listeners must be restored before Wi-Fi")
+        print("PASS new boot and independent listeners without opening the app", flush=True)
+        require(time.monotonic() - start < 80 and 0 <= int(lab.shell("date +%s")) - before < 80,
+                "Out of time for a safe offline fixture")
+        lab.shell("svc wifi enable")
+        for attempt in range(17):
+            if 'Wifi is connected to "AndroidWifi"' in lab.shell("cmd wifi status"):
+                break
+            if attempt in (3, 9):
+                lab.shell("cmd wifi connect-network AndroidWifi open")
+            time.sleep(1)
+        else:
+            raise RuntimeError("Virtual Wi-Fi did not connect after boot")
+        time.sleep(6)
+        require("cn.wutmate.debug/cn.wutmate.MainActivity" not in lab.shell("dumpsys activity activities"),
+                "Unexpected app UI after reboot")
+    finally:
+        lab.shell("svc wifi disable")
+        offline(lab)
+        lab.run(["RebootArrivalTest#verifyAndClear"], "-e bootLab WUT17")
+    print("PASS completed boot work, both arrival queues and independent cancellation", flush=True)
+
+
+def verify(lab: Device, reboot: bool = False) -> None:
     lab.verify()
     require(lab.api == 37, "Use WUT17")
     wifi = lab.shell("settings get global wifi_on")
@@ -97,8 +156,11 @@ def verify(lab: Device) -> None:
                     break
                 time.sleep(1)
             lab.verify()
-        lab.run(["CampusArrivalTest"], "-e wifiLab WUT17")
-        cold_arrival(lab)
+        if reboot:
+            reboot_arrival(lab)
+        else:
+            lab.run(["CampusArrivalTest"], "-e wifiLab WUT17")
+            cold_arrival(lab)
     finally:
         require("WUT17" in lab.adb("emu", "avd", "name").splitlines(), "Wrong lab")
         require(lab.shell("getprop ro.hardware") == "ranchu", "Unexpected hardware")
@@ -123,4 +185,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True)
     parser.add_argument("--allow-lab-wifi", required=True, action="store_true")
-    verify(Device(parser.parse_args().serial))
+    parser.add_argument("--allow-lab-reboot", action="store_true", help="Run the WUT17 reboot case instead")
+    args = parser.parse_args()
+    verify(Device(args.serial), args.allow_lab_reboot)

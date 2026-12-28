@@ -12,6 +12,7 @@ import cn.wutmate.MateApp
 import cn.wutmate.ai.Analyzer
 import cn.wutmate.ai.lanGranted
 import cn.wutmate.domain.arrivalDelay
+import cn.wutmate.domain.alreadyCheckedRoute
 import cn.wutmate.domain.intranetPage
 import cn.wutmate.domain.Data
 import cn.wutmate.domain.Mode
@@ -37,7 +38,73 @@ object Jobs {
     private const val NETWORK="campus-titles-v1"
     private const val CATCHUP="campus-reconnect-v1"
     internal const val ARRIVAL="campus-arrival-v1"
+    internal const val RESTORE="school-restore-v1"
+    internal const val PORTAL_WATCH="campus-route-v1"
     private var observer:ConnectivityManager.NetworkCallback?=null
+
+    // BOOT_COMPLETED arrives after unlock. Persist the restore request before
+    // finishing the broadcast, without requiring an already working network.
+    internal fun enqueueRestore(app:MateApp,boot:Boolean) {
+        val request=OneTimeWorkRequestBuilder<SyncWorker>().addTag(RESTORE)
+            .setInputData(workDataOf("boot" to boot))
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.SECONDS).build()
+        WorkManager.getInstance(app).enqueueUniqueWork(RESTORE,ExistingWorkPolicy.REPLACE,request)
+            .result.get(5,TimeUnit.SECONDS)
+    }
+
+    internal suspend fun restore(app:MateApp) = supervisorScope {
+        // Keep the two grants independent even if one data source is unavailable.
+        val notices=async(Dispatchers.IO){
+            subscribe(app,app.store.load(),renew=true)
+            if(app.schoolRouteReady())portalAvailable(app)
+        }
+        val office=async(Dispatchers.IO){
+            app.academic.start()
+            app.academic.renewNetworkListener()
+            // A network handle can be recycled across boots.
+            if(app.schoolRouteReady())app.academic.networkAvailable()
+        }
+        notices.join()
+        office.join()
+        notices.await()
+        office.await()
+    }
+
+    private fun MateApp.schoolRouteReady():Boolean{
+        val cm=getSystemService(ConnectivityManager::class.java)
+        val caps=cm.activeNetwork?.let(cm::getNetworkCapabilities)?:return false
+        return caps.campusTransport() && caps.usableForSchool()
+    }
+
+    private fun rearmOffline(app:MateApp){
+        app.scope.launch{
+            delay(6500L)
+            if(!app.schoolRouteReady())synchronized(this@Jobs){
+                val feed=app.store.state.value?.let{intranetPage.at(it)}?:return@synchronized
+                runCatching{SchoolNetworkReceiver.listen(app,feed.enabled && app.lanGranted(),renew=true,portal=true)}
+            }
+        }
+    }
+
+    fun localGranted(app:MateApp){
+        app.scope.launch{runCatching{subscribe(app,app.store.load(),changed=true)}}
+    }
+
+    internal suspend fun portalAvailable(app:MateApp,checkRoute:Boolean=false){
+        val state=app.store.load()
+        val operation=synchronized(this){
+            val feed=intranetPage.at(app.store.state.value?:state)
+            if(!feed.enabled || !app.lanGranted())return
+            if(checkRoute){
+                val network=app.getSystemService(ConnectivityManager::class.java).activeNetwork?:return
+                if(!app.schoolRouteReady() || feed.alreadyCheckedRoute(network.networkHandle))return
+            }
+            scheduleArrival(app,feed,true)
+        }
+        operation?.result?.get(5,TimeUnit.SECONDS)
+    }
+
+    internal fun portalReady(app:MateApp)=app.schoolRouteReady()
     private const val BATCH="message-review-v1"
     private const val DAILY="local-maintenance-v1"
     fun start(app:MateApp,d:Data) {
@@ -63,12 +130,24 @@ object Jobs {
             }.onFailure{app.store.update{it.issue("后台任务未能注册，请稍后重新进入应用")}}
         }
     }
-    @Synchronized private fun subscribe(app:MateApp,initial:Data,changed:Boolean=false) {
+    @Synchronized private fun subscribe(app:MateApp,initial:Data,changed:Boolean=false,renew:Boolean=false) {
         val d=app.store.state.value?:initial
         val wm=WorkManager.getInstance(app)
         val manager=app.getSystemService(ConnectivityManager::class.java)
         val web=d.feeds.any{it.type=="web" && it.enabled}
-        if(!intranetPage.at(d).enabled)wm.cancelUniqueWork(ARRIVAL)
+        val portal=intranetPage.at(d).enabled && app.lanGranted()
+        runCatching{SchoolNetworkReceiver.listen(app,portal,renew=renew,portal=true)}
+        if(!portal){
+            wm.cancelUniqueWork(ARRIVAL)
+            wm.cancelUniqueWork(PORTAL_WATCH)
+        }else{
+            val constraint=Constraints.Builder()
+                .setRequiredNetworkRequest(SchoolNetworkReceiver.request(),NetworkType.CONNECTED).build()
+            val watch=PeriodicWorkRequestBuilder<SyncWorker>(15,TimeUnit.MINUTES)
+                .setConstraints(constraint).addTag(PORTAL_WATCH).build()
+            wm.enqueueUniquePeriodicWork(PORTAL_WATCH,ExistingPeriodicWorkPolicy.KEEP,watch)
+            if(!app.schoolRouteReady())rearmOffline(app)
+        }
         if(!web){
             observer?.let{runCatching{manager.unregisterNetworkCallback(it)}}
             observer=null
@@ -108,6 +187,7 @@ object Jobs {
                 override fun onLost(network:Network){
                     if(initialNetwork==network)initialNetwork=null
                     if(usable==network){usable=null;local=false}
+                    if(app.store.state.value?.let{intranetPage.at(it).enabled}==true)rearmOffline(app)
                 }
             }
             runCatching{manager.registerDefaultNetworkCallback(callback)}.onSuccess{observer=callback}
@@ -119,12 +199,13 @@ object Jobs {
         if(!app.lanGranted())return
         scheduleArrival(app,intranetPage.at(d),changedRoute)
     }
-    internal fun scheduleArrival(app:MateApp,feed:cn.wutmate.domain.Feed,changedRoute:Boolean) {
-        val delay=feed.arrivalDelay(now(),changedRoute)?:return
+    internal fun scheduleArrival(app:MateApp,feed:cn.wutmate.domain.Feed,changedRoute:Boolean):androidx.work.Operation? {
+        val delay=feed.arrivalDelay(now(),changedRoute)?:return null
         val request=OneTimeWorkRequestBuilder<SyncWorker>()
             .setInputData(workDataOf("arrival" to feed.subscriptionId))
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.SECONDS)
             .setInitialDelay(delay,TimeUnit.MILLISECONDS).build()
-        WorkManager.getInstance(app).enqueueUniqueWork(ARRIVAL,ExistingWorkPolicy.KEEP,request)
+        return WorkManager.getInstance(app).enqueueUniqueWork(ARRIVAL,ExistingWorkPolicy.KEEP,request)
     }
     fun enqueueDue(app:MateApp,connect:Boolean) {
         val d=app.store.state.value?:return
@@ -146,10 +227,16 @@ object Jobs {
 }
 class SyncWorker(context:Context,params:WorkerParameters):CoroutineWorker(context,params) {
     override suspend fun doWork():Result=try {
+        val app=applicationContext.mate
         val arrival=inputData.getString("arrival")
-        if(arrival!=null)CampusSync.onArrival(applicationContext.mate,arrival)
-        else CampusSync.refreshDue(applicationContext.mate,inputData.getBoolean("connected",false))
-        Result.success()
+        when{
+            Jobs.RESTORE in tags->{Jobs.restore(app);Result.success(workDataOf("boot" to inputData.getBoolean("boot",false)))}
+            Jobs.PORTAL_WATCH in tags->{Jobs.portalAvailable(app,checkRoute=true);Result.success()}
+            arrival==null->{CampusSync.refreshDue(app,inputData.getBoolean("connected",false));Result.success()}
+            !Jobs.portalReady(app) && runAttemptCount<3 && app.lanGranted() &&
+                intranetPage.at(app.store.load()).let{it.enabled && it.subscriptionId==arrival}->Result.retry()
+            else->{CampusSync.onArrival(app,arrival);Result.success()}
+        }
     }catch(e:CancellationException){throw e}
     catch(_:Exception){if(runAttemptCount<2)Result.retry()else Result.failure()}
 }

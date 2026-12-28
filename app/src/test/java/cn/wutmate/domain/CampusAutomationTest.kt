@@ -160,6 +160,19 @@ class CampusAutomationTest {
         assertTrue(p.at(pause.subscribe(listOf(p),true)).readyAt(time,6))
         assertEquals(campusPages.size,pause.feeds.size)
     }
+    @Test fun portalRechecksOnlyNewRoutesAndResetsOnUnsubscribe(){
+        val portal=intranetPage
+        val d=Data().subscribe(listOf(portal),true)
+        val f=portal.at(d).copy(lastAttempt=time,lastCampusRoute=17L)
+        assertTrue(f.alreadyCheckedRoute(17L))
+        assertFalse(f.alreadyCheckedRoute(18L))
+        assertFalse(f.copy(lastCampusRoute=0L).alreadyCheckedRoute(0L))
+        assertFalse(f.copy(lastAttempt=0).alreadyCheckedRoute(17L))
+        val paused=d.feed(f).subscribe(listOf(portal),false)
+        assertEquals(0L,portal.at(paused).lastCampusRoute)
+        assertFalse(portal.at(paused.subscribe(listOf(portal),true)).alreadyCheckedRoute(17L))
+    }
+
     @Test fun arrivingBeforeCooldownQueuesTheRemainderInsteadOfMissingTheCampusWindow(){
         val f=page("portal").feed().copy(enabled=true,lastAttempt=time,failure="等待校园网")
         assertEquals(90_000L,f.arrivalDelay(time+30_000,true))

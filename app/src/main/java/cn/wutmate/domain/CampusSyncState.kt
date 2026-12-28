@@ -12,6 +12,7 @@ fun Data.subscribe(pages:List<CampusPage>,enable:Boolean,details:Boolean=true):D
         val changed=enable && (!old.enabled || old.detailed!=details)
         old.copy(enabled=enable,detailed=if(enable)details else old.detailed,
             subscriptionId=when{!enable->"";changed->newId();else->old.subscriptionId},
+            lastCampusRoute=if(changed || !enable)0L else old.lastCampusRoute,
             lastAttempt=if(changed)0 else old.lastAttempt,failure=if(changed)"" else old.failure,
             incomplete=if(changed)false else old.incomplete)
     }
@@ -31,6 +32,7 @@ fun Feed.readyAt(at:Long,hours:Int,networkChanged:Boolean=false):Boolean {
 
 // Queue the check even inside the two-minute quiet period. Never drop a short
 // cellular-to-campus transition, or force a refresh of unrelated public feeds.
+internal fun Feed.alreadyCheckedRoute(handle:Long)=handle!=0L && lastCampusRoute==handle && lastAttempt>0
 internal fun Feed.arrivalDelay(at:Long,changedRoute:Boolean):Long? {
     if(!enabled || id!=intranetPage.feed().id || type!="web")return null
     if(!changedRoute && failure.isEmpty() && !incomplete && missingQuotes.isEmpty())return null

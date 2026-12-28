@@ -91,7 +91,7 @@ data class Course(
     val lastOk: Long = 0, val lastAttempt: Long = 0, val failure: String = "",
     val seen: List<String> = emptyList(), val url: String = "", val selector: String = "", val etag: String = "", val report:String="",
     val detailed:Boolean=false, val incomplete:Boolean=false, val missingQuotes:List<String> = emptyList(),
-    val subscriptionId:String=""
+    val subscriptionId:String="",val lastCampusRoute:Long=0L
 )
 @Serializable data class Observation(
     val id: String, val pkg: String, val label: String, val group: String = "",

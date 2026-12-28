@@ -154,3 +154,9 @@ AcademicSnapshot 在加密缓存中记录断网状态、未完成课次的来源
 接收器只负责复核开关并提交 WorkManager 唯一任务 personal-office-network-v1。任务延迟为距上次核对满 5 分钟的剩余时间加 8 秒。执行时加锁复核当前默认网络、账号、交互验证和间隔，沿用原有课表与考试核对、写入和通知流程。默认网络尚未就绪时最多退避重试三次。保留进程内监听、失败重试及约 3 小时的周期工作。
 
 另用 [WorkManager 网络约束](https://developer.android.com/reference/kotlin/androidx/work/Constraints.Builder.html) 注册独立的周期任务 personal-office-route-v1，覆盖进程已被回收且系统已释放监听的情况。周期设为 15 分钟，实际执行由系统调度。仅在适用网络上检查当前连接与上次核对时的系统网络句柄。句柄只放入本机加密教务快照，不记录网络名称。连接未变且没有等待联网时跳过，不按 15 分钟频率查询教务。
+
+## 1.14.0 重启恢复
+
+沿用未导出的 AlertReceiver，在 BOOT_COMPLETED 和 MY_PACKAGE_REPLACED 时提交唯一的一次性 WorkManager 任务 school-restore-v1。接收器只等待任务持久化。存储仍在[首次解锁后可用的凭据加密区](https://developer.android.com/privacy-and-security/direct-boot)，不在直接启动区保存账号、会话或学校数据。
+
+恢复工作无需联网。两个分支各自加载最新授权并恢复定时任务和网络监听。默认网络已就绪时立即安排核对，忽略重启前可能重复使用的网络句柄。教务沿用身份校验后分项读取课表、考试和成绩的流程。综合信息网使用单独的 PendingIntent、网络约束周期工作 campus-route-v1 和唯一单次工作 campus-arrival-v1。接收器不信任外部传参，实际请求在锁内复查订阅标识、权限、路由和两分钟间隔。暂停单个来源仅撤销对应监听与队列。

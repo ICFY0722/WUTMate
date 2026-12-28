@@ -14,22 +14,29 @@ import kotlinx.coroutines.launch
 // Never trust extras, bind the process to a network or start a sign-in activity here.
 class SchoolNetworkReceiver:BroadcastReceiver(){
     override fun onReceive(context:Context,intent:Intent){
-        if(intent.action!=AVAILABLE)return
+        val portal=when(intent.action){
+            AVAILABLE->false
+            PORTAL->true
+            else->return
+        }
         val done=goAsync()
         val app=context.mate
         app.scope.launch{
-            try{app.academic.networkAvailable()}
+            try{
+                if(portal)Jobs.portalAvailable(app) else app.academic.networkAvailable()
+            }catch(_:Exception){ /* Scheduled checks also recover missed broadcasts. */ }
             finally{done.finish()}
         }
     }
 
     internal companion object {
         private const val AVAILABLE="cn.wutmate.SCHOOL_NETWORK_AVAILABLE"
-        private fun token(context:Context,flags:Int):PendingIntent?=PendingIntent.getBroadcast(
-            context,7403,Intent(context,SchoolNetworkReceiver::class.java).setAction(AVAILABLE),
+        private const val PORTAL="cn.wutmate.PORTAL_NETWORK_AVAILABLE"
+        private fun token(context:Context,flags:Int,portal:Boolean):PendingIntent?=PendingIntent.getBroadcast(
+            context,if(portal)7404 else 7403,Intent(context,SchoolNetworkReceiver::class.java).setAction(if(portal)PORTAL else AVAILABLE),
             PendingIntent.FLAG_IMMUTABLE or flags)
 
-        fun registered(context:Context)=token(context,PendingIntent.FLAG_NO_CREATE)!=null
+        fun registered(context:Context,portal:Boolean=false)=token(context,PendingIntent.FLAG_NO_CREATE,portal)!=null
 
         fun request()=NetworkRequest.Builder()
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
@@ -38,9 +45,9 @@ class SchoolNetworkReceiver:BroadcastReceiver(){
             .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
             .build()
 
-        fun listen(context:Context,enabled:Boolean,renew:Boolean=false){
+        fun listen(context:Context,enabled:Boolean,renew:Boolean=false,portal:Boolean=false){
             val cm=context.getSystemService(ConnectivityManager::class.java)
-            val existing=token(context,PendingIntent.FLAG_NO_CREATE)
+            val existing=token(context,PendingIntent.FLAG_NO_CREATE,portal)
             if(!enabled){
                 if(existing!=null){
                     runCatching{cm.unregisterNetworkCallback(existing)}
@@ -51,7 +58,7 @@ class SchoolNetworkReceiver:BroadcastReceiver(){
             // Re-registering for an already available network would replay its arrival
             // on every cold worker start. Reuse the token except after boot or update.
             if(existing!=null && !renew)return
-            val operation=existing?:checkNotNull(token(context,0))
+            val operation=existing?:checkNotNull(token(context,0,portal))
             try{cm.registerNetworkCallback(request(),operation)}
             catch(_:RuntimeException){operation.cancel()} // periodic work remains active
         }
