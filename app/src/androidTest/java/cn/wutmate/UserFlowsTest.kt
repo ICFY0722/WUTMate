@@ -382,7 +382,8 @@ class UserFlowsTest {
         val vault=cn.wutmate.data.Vault(app)
         check(!vault.contains(key))
         val s=AcademicSnapshot(owner="fixture",term="test",changes=listOf(
-            OfficeChanges(now(),"test",listOf("考试 · 测试科目\n考场 东楼 → 西楼"))))
+            OfficeChanges(now(),"test",listOf("考试 · 测试科目\n考场 东楼 → 西楼"),
+                listOf("已补齐课程 · 测试力学\n周二 08:00"),listOf("未导入考试 · 测试化学\n校方尚未安排考试时间"))))
         try{
             vault.set(key,kotlinx.serialization.json.Json.encodeToString(AcademicSnapshot.serializer(),s))
             runBlocking{app.academic.start()}
@@ -399,8 +400,12 @@ class UserFlowsTest {
                 finally{target.intent=launch}
             }
             waitFor("课表和考试变动")
-            waitFor("考场 东楼 → 西楼")
+            waitFor("已补齐课程 · 测试力学")
             assertTrue(ui.runOnIdle{hub.containsSecret})
+            for(label in listOf("校方尚未安排考试时间","考场 东楼 → 西楼","查看本机课表")){
+                ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(label))
+                ui.onNodeWithText(label).performScrollTo().assertIsDisplayed()
+            }
             tap("查看本机课表")
             waitFor("周视图")
         }finally{runBlocking{app.academic.clear()}}

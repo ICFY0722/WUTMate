@@ -113,6 +113,9 @@ class AcademicTest {
         assertEquals("EX1",s.exams.single().name)
         assertEquals(1,s.unscheduled.size)
         assertTrue(s.issue.contains("第 18 节"))
+        val report=s.copy(auto=true).recordImportResult(AcademicSnapshot()).changes.single()
+        assertTrue(report.preview().contains("结束于第 18 节"))
+        assertTrue(report.preview().contains("考试日期或起止时间无效"))
         assertEquals(4,s.planImport(Data()).rows.size)
     }
     @Test fun moduleFailuresExplainCauseAndNeverExposePrivateResponses(){

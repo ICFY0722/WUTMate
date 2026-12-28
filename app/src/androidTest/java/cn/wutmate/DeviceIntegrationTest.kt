@@ -255,6 +255,56 @@ class DeviceIntegrationTest {
         }
     }
 
+    @Test fun repairNotificationNamesMeetingsAndReasonsWithoutReplay()=runBlocking<Unit>{
+        isolated()
+        val sync=cn.wutmate.sources.AcademicSync(app)
+        val manager=app.getSystemService(NotificationManager::class.java)
+        val vault=cn.wutmate.data.Vault(app)
+        val saved=app.store.load()
+        check(!vault.contains(cn.wutmate.sources.AcademicSync.STORE_KEY))
+        val at=now()
+        val course=Course(id="jw_class",name="模拟力学",onDay=today()+1,place="北楼")
+        val exam=Course(id="jw_exam",name="模拟英语",exam=true,onDay=today()+7,place="东楼",memo="考试 · 座位 23")
+        fun notice()=manager.activeNotifications.firstOrNull{it.id==Notifier.OFFICE_REF.hashCode()}?.notification
+        suspend fun poll(before:AcademicSnapshot,t:Long):AcademicSnapshot{
+            val next=before.copy(attempt=t,lessonTime=t,examTime=t)
+            return sync.publishCalendar(before,sync.commitCalendar(before,next,Data().term.slots,false))
+        }
+        try{
+            app.store.update{Data()}
+            app.notifier.dismissAcademic()
+            val source=AcademicSnapshot(owner="fixture",auto=true,term="test",lessons=listOf(course),exams=listOf(exam),
+                attempt=at,lessonTime=at,examTime=at)
+            val first=sync.commitCalendar(AcademicSnapshot(),source,Data().term.slots,false)
+            app.store.update{it.copy(courses=emptyList())}
+            val posted=poll(first.copy(unscheduled=listOf("模拟化学")),at+1)
+            awaitCondition{notice()!=null}
+            val n=checkNotNull(notice())
+            val body=n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+            for(part in listOf("已补齐课程 · 模拟力学","已补齐考试 · 模拟英语","座位 23","北楼","模拟化学","尚未安排"))
+                assertTrue(part,part in body)
+            assertEquals(Notification.VISIBILITY_SECRET,n.visibility)
+            assertNotNull(n.contentIntent)
+            app.notifier.dismissSchedule()
+            awaitCondition{notice()==null}
+            val same=poll(posted,at+2)
+            assertEquals(posted.changes,same.changes)
+            delay(250)
+            assertNull(notice())
+            app.store.update{it.copy(courses=emptyList(),options=Options(hideContent=true))}
+            val hidden=poll(same,at+3)
+            awaitCondition{notice()!=null}
+            assertEquals("打开应用查看详情",notice()!!.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
+            sync.changeAlerts(false)
+            awaitCondition{notice()==null}
+            app.store.update{it.copy(courses=emptyList())}
+            val quiet=poll(hidden.copy(changeAlerts=false),at+4)
+            assertEquals(3,quiet.changes.size)
+            delay(250)
+            assertNull(notice())
+        }finally{sync.clear();app.store.update{saved}}
+    }
+
     @Test fun schoolChangesPostDetailsOnceAndRespectPrivacy()=runBlocking<Unit>{
         isolated()
         val sync=cn.wutmate.sources.AcademicSync(app)

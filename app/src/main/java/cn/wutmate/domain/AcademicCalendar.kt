@@ -81,6 +81,8 @@ internal fun AcademicSnapshot.mergeCalendar(old:AcademicSnapshot,d:Data,explicit
     }
     val known=if(sameTerm)(old.lessons+old.exams).mapTo(hashSetOf()){it.id} else emptySet()
     val repairs=mutableSetOf<String>()
+    val reasons=mutableMapOf<String,String>()
+    fun explain(c:Course,reason:String){reasons[c.id]=reason}
     val proposals=mutableListOf<Proposal>()
     val unresolved=linkedSetOf<String>()
     var held=0
@@ -91,6 +93,7 @@ internal fun AcademicSnapshot.mergeCalendar(old:AcademicSnapshot,d:Data,explicit
     fun restore(c:Course,p:OfficeLink){
         val id=p.saved.id
         if(!explicit && (p.removed || id in removed)){
+            explain(c,"本机已删除或撤销，保留你的选择")
             ignored+=c.id
             return
         }
@@ -110,7 +113,10 @@ internal fun AcademicSnapshot.mergeCalendar(old:AcademicSnapshot,d:Data,explicit
             if(prev!=null){
                 if(current[prev.saved.id]!=prev.saved){
                     if(current[prev.saved.id]==null)restore(c,prev)
-                    else ignored+=c.id
+                    else{
+                        ignored+=c.id
+                        explain(c,"本机已手动修改，未覆盖")
+                    }
                 }
             }else if(current[c.id]==c && c.id.startsWith("jw_") && c.id !in links){
                 links[c.id]=OfficeLink(c.id,c,codes[c.id].orEmpty())
@@ -123,14 +129,21 @@ internal fun AcademicSnapshot.mergeCalendar(old:AcademicSnapshot,d:Data,explicit
                 current[p.saved.id]==null && (exam || !partialLessons)->restore(r,p)
                 current[p.saved.id]==p.saved && (exam || !partialLessons)->proposals+=Proposal(r,p,code)
                 current[p.saved.id]==r.copy(id=p.saved.id)->links[p.saved.id]=OfficeLink(r.id,current.getValue(p.saved.id),code)
-                else->{ignored+=r.id;unresolved+=p.saved.id}
+                else->{
+                    ignored+=r.id
+                    unresolved+=p.saved.id
+                    explain(r,if(!exam && partialLessons)"课表返回不完整，暂不调整原课次"
+                        else "本机已手动修改，未覆盖")
+                }
             }
         }
         for(c in right){
             if(left.any{sameSubject(it,c)} || c.id in current || c.id in links){
                 held++
                 ignored+=c.id
+                explain(c,"有多条可能对应的日程，无法确认要更新哪一条")
             }else if(!explicit && c.id in removed){
+                explain(c,"本机已删除或撤销，保留你的选择")
                 links[c.id]=OfficeLink(c.id,c,codes[c.id].orEmpty(),removed=true)
                 ignored+=c.id
             }else if(!present(c)){
@@ -153,7 +166,11 @@ internal fun AcademicSnapshot.mergeCalendar(old:AcademicSnapshot,d:Data,explicit
             val other=event.course
             links[other.id]?.saved!=other && (p.previous!=null || other.exam==c.exam && other.name==c.name)
         }
-        if(blocked){held++;p.previous?.let{unresolved+=it.saved.id;ignored+=p.remote.id}}
+        if(blocked){
+            held++
+            explain(p.remote,if(p.previous==null)"同名日程时间重叠，请核对本机安排" else "调整后的时间与个人日程冲突，保留原安排")
+            p.previous?.let{unresolved+=it.saved.id;ignored+=p.remote.id}
+        }
         !blocked
     }
     val before=safe.mapNotNull{it.previous?.saved}
@@ -179,9 +196,18 @@ internal fun AcademicSnapshot.mergeCalendar(old:AcademicSnapshot,d:Data,explicit
         if(link!=null && written[link.saved.id]==c.copy(id=link.saved.id))return true
         return finalDays.getOrPut(c.onDay){updated.classes(c.onDay)}.any{c.equivalent(it)}
     }
+    val blocked=mutableMapOf<String,List<String>>()
+    fun auditModule(key:String,label:String,rows:List<Course>):String{
+        val absent=rows.filterNot(::accounted)
+        blocked[key]=absent.map{c->
+            val reason=reasons[c.id]?:"本机未找到匹配日程，请核对"
+            "未导入"+c.importDescription()+"\n"+reason
+        }
+        return "$label ${rows.size-absent.size}/${rows.size}"
+    }
     val audit=buildList{
-        if(lessonTime==attempt)add("课次 ${lessons.count(::accounted)}/${lessons.size}"+if(partialLessons)"（部分数据）" else "")
-        if(examTime==attempt)add("考试 ${exams.count(::accounted)}/${exams.size}")
+        if(lessonTime==attempt)add(auditModule("课表","课次",lessons)+if(partialLessons)"（部分数据）" else "")
+        if(examTime==attempt)add(auditModule("考试","考试",exams))
     }.joinToString(" · ")
     val summary=buildList{
         add(if(safe.isEmpty())"本次没有新增或变更" else label)
@@ -204,6 +230,7 @@ internal fun AcademicSnapshot.mergeCalendar(old:AcademicSnapshot,d:Data,explicit
         ignored+=old.protectedSources.filter{it in stale}
     }
     val snapshot=copy(links=links.values.toList(),calendarAt=attempt,calendarSummary=receipt,calendarWriteFailed=false,
+        repairedRows=restored.sortedByDescending{it.remote.exam}.map{"已补齐"+it.remote.importDescription()},blockedRows=blocked,
         reviewLocal=(keepReviews+missing+unresolved).distinct(),protectedSources=ignored.toList())
     return CalendarMerge(snapshot,updated,receipt)
 }

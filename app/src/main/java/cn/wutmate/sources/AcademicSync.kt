@@ -218,8 +218,8 @@ class AcademicSync(private val app:MateApp) {
             loaded=false
             ensureLoaded()
             val saved=current.value
-            if(saved.linked && saved.auto && saved.timetableRevision<2)
-                persist(saved.copy(lastCalendarCheck=0,timetableRevision=2))
+            if(saved.linked && saved.auto && saved.timetableRevision<3)
+                persist(saved.copy(lastCalendarCheck=0,timetableRevision=3))
             schedule(current.value)
             catchUp()
         }
@@ -336,13 +336,27 @@ class AcademicSync(private val app:MateApp) {
                 else old.copy(expired=old.expired || login,attempt=at,issue="暂时未能核对教务账号，请检查校园网和登录状态")
             }
             currentCoroutineContext().ensureActive()
-            val checked=fresh.copy(timetableRevision=2,auto=fresh.auto || login && verified,lastCalendarCheck=at)
+            val checked=fresh.copy(timetableRevision=3,auto=fresh.auto || login && verified,lastCalendarCheck=at)
             val merged=if(verified && checked.canWriteCalendar(oneTap)){
                 try{commitCalendar(old,checked,slots,oneTap)}
                 catch(e:CancellationException){throw e}
-                catch(_:Exception){checked.copy(calendarWriteFailed=true,issue=listOf(checked.issue,"教务已查询，日程未写入，请核对作息和剩余空间后刷新").filter{it.isNotEmpty()}.joinToString("\n"))}
+                catch(e:Exception){
+                    val reason=when(e.message){
+                        "节次已变化，请重新同步"->"同步期间作息已变化，请重新同步"
+                        "课表记录过多，请先整理旧课次"->"本机日程超过 4000 条，请先整理旧课次"
+                        else->"教务已查询，日程未写入，请核对作息和剩余空间后刷新"
+                    }
+                    checked.copy(calendarWriteFailed=true,issue=listOf(checked.issue,reason).filter{it.isNotEmpty()}.joinToString("\n"))
+                }
             }else checked
-            val next=if(verified)publishCalendar(old,merged) else merged.also(::persist)
+            val next=when{
+                verified->publishCalendar(old,merged,oneTap)
+                merged.linked && !merged.expired && (merged.auto || oneTap)->{
+                    val failure=merged.copy(queryFailures=mapOf("教务" to "无法核对本次身份，请检查校园网和登录状态后重试"))
+                    publishCalendar(old,failure,oneTap)
+                }
+                else->merged.also(::persist)
+            }
             if(verified && (claimed || login && continued && old.issue==CHALLENGE)){
                 grant()?.takeIf{it.pending && it.matches(next)}?.let{saveGrant(it.verified())}
             }else if(verified && enrolled.value && grant()?.pending==true){
@@ -358,8 +372,8 @@ class AcademicSync(private val app:MateApp) {
     }
     // Persist the comparison baseline before posting. Repeated reads, app restarts
     // and a disabled notification channel must not replay an old change.
-    internal suspend fun publishCalendar(old:AcademicSnapshot,merged:AcademicSnapshot):AcademicSnapshot{
-        val next=merged.recordChanges(old,app.store.load()).recordGrades(old)
+    internal suspend fun publishCalendar(old:AcademicSnapshot,merged:AcademicSnapshot,explicit:Boolean=false):AcademicSnapshot{
+        val next=merged.recordChanges(old,app.store.load()).recordImportResult(old,explicit).recordGrades(old)
         persist(next)
         val scores=next.gradeHistory.firstOrNull()
         if(next.gradeAlerts && scores!=null && scores!=old.gradeHistory.firstOrNull()){

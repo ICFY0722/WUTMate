@@ -81,12 +81,17 @@ internal suspend fun Hub.showOfficeImport(){
     }
     if(r.id=="changes"){
         PageList("课表和考试变动",u::back){
-            if(s.changes.isEmpty())item{Sheet{Body("暂无变动。首次同步后，这里会记录学校公布的新安排。")}}
+            if(s.changes.isEmpty())item{Sheet{Body("暂无记录。同步后的自动补齐、未导入原因和校方变动都会显示在这里。")}}
             for(batch in s.changes){
-                item{Heading(timestamp(batch.at)+" · ${batch.entries.size} 项")}
-                items(batch.entries){entry->
+                item{Heading(timestamp(batch.at)+" · "+batch.term+" · ${batch.size} 项")}
+                if(batch.repaired.isNotEmpty() || batch.problems.isNotEmpty())item{Lead(batch.title)}
+                items(batch.repaired+batch.problems+batch.entries){entry->
                     Sheet{
-                        Lead(entry.substringBefore('\n'))
+                        Lead(entry.substringBefore('\n'),color=when{
+                            entry.startsWith("已补齐")->colors.primary
+                            entry.startsWith("未导入") || entry.startsWith("本机日程未写入") || entry.contains(" · 未能更新")->colors.error
+                            else->colors.onSurface
+                        })
                         val body=entry.substringAfter('\n',"")
                         if(body.isNotEmpty())Body(body)
                     }
@@ -155,7 +160,7 @@ internal suspend fun Hub.showOfficeImport(){
     fun login(){
         val subscribe=notifications && !portal.enabled
         val extra=if(subscribe)"同时独立开启综合信息网订阅，使用未加密的校方 HTTP 地址，退出教务后仍可收取。请核对重要事项。" else ""
-        u.confirm("登录并开启教务同步","仅在校方页面登录本人本科账号。登录后自动把本学期课表和考试加入本机日程，约每 3 小时同步新增、调课和考试变动，并查询成绩。允许通知后会显示变动详情、新出分的课程和成绩，可在隐私设置隐藏。自动补齐遗漏，时间重叠的不同日程可并存。手动修改、删除和撤销会保留。可随时暂停或在修改记录撤销。教务会话失效时可通过校方统一认证自动恢复。仅在另行开启密码自动登录后，才会加密保存你提供的密码。教务缓存加密留在本机，退出时清除。请遵守学校的账号和数据使用规定。$extra","继续登录"){
+        u.confirm("登录并开启教务同步","仅在校方页面登录本人本科账号。登录后自动把本学期课表和考试加入本机日程，约每 3 小时同步新增、调课和考试变动，并查询成绩。允许通知后会显示补齐明细、未导入原因、变动详情、新出分的课程和成绩，可在隐私设置隐藏。自动补齐遗漏，时间重叠的不同日程可并存。手动修改、删除和撤销会保留。可随时暂停或在修改记录撤销。教务会话失效时可通过校方统一认证自动恢复。仅在另行开启密码自动登录后，才会加密保存你提供的密码。教务缓存加密留在本机，退出时清除。请遵守学校的账号和数据使用规定。$extra","继续登录"){
             afterLogin=true
             awaiting=subscribe
             u.open(Dest.SCHOOL_LOGIN,id=if(subscribe)"portal" else "")
@@ -204,7 +209,7 @@ internal suspend fun Hub.showOfficeImport(){
                     Note("最近尝试  "+timestamp(s.attempt))
                 }
                 if(s.linked){
-                    Toggle("课表和考试变动通知",s.changeAlerts,"同步发现变动时合并提醒，点开查看时间、地点和座位的变化。"){v->
+                    Toggle("课表和考试变动通知",s.changeAlerts,"自动补齐、未导入原因和校方变动合并提醒。点开查看每一项的时间、地点和座位。"){v->
                         u.work{sync.changeAlerts(v)}
                         if(v)requestAlerts()
                     }

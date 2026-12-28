@@ -98,8 +98,8 @@ def verify(path: Path, debug: bool) -> str:
                             "launchable-activity:", "application-debuggable", "application-label:")):
             print(line)
     require(f"package: name='{app_id}'" in meta, "Wrong application id")
-    version = "1.10.0-debug" if debug else "1.10.0"
-    require(f"versionCode='12' versionName='{version}'" in meta, "Wrong application version")
+    version = "1.11.0-debug" if debug else "1.11.0"
+    require(f"versionCode='13' versionName='{version}'" in meta, "Wrong application version")
     require("android.permission.READ_CALENDAR" in meta and "android.permission.WRITE_CALENDAR" not in meta,
             "Calendar permission must be read-only")
     require(("application-debuggable" in meta) == debug, "Wrong debuggable flag")

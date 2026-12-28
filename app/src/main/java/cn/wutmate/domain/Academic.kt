@@ -30,7 +30,11 @@ internal fun schoolAddress(url:String,home:Boolean=false):Boolean=runCatching {
     val gradeAlerts:Boolean=true,val gradeHistory:List<GradeUpdate> = emptyList(),
     val retainedGrades:List<SchoolGrade> = emptyList(),
     val calendarMonday:Long=0,val skippedLessons:List<String> = emptyList(),val timetableRevision:Int=0,
-    val calendarWriteFailed:Boolean=false
+    val calendarWriteFailed:Boolean=false,
+    val importIssueKeys:Map<String,List<String>> = emptyMap(),
+    @kotlinx.serialization.Transient val queryFailures:Map<String,String> = emptyMap(),
+    @kotlinx.serialization.Transient val repairedRows:List<String> = emptyList(),
+    @kotlinx.serialization.Transient val blockedRows:Map<String,List<String>> = emptyMap()
 ) {
     @kotlinx.serialization.Transient internal val gradeReport=GradeReport(grades)
     val linked get()=owner.isNotEmpty()
@@ -161,7 +165,20 @@ private suspend fun OfficeCall.lessons(id:String,term:String,slots:List<Period>,
             }
         }catch(_:IllegalArgumentException){
             val name=runCatching{r.field("KCM")}.getOrNull().orEmpty().ifBlank{"未命名课程"}
-            skipped+=name+" · 请核对周次、星期或节次"
+            val reason=runCatching{
+                val day=r.field("SKXQ").toIntOrNull()
+                val from=r.field("KSJC").toIntOrNull()
+                val to=r.field("JSJC").toIntOrNull()
+                when{
+                    r.field("KCM").isBlank()->"教务缺少课程名称"
+                    day==null || day !in 1..7->"上课星期缺失或无效"
+                    from==null || to==null || from<1 || to<from->"起止节次缺失或无效"
+                    to>slots.size->"结束于第 $to 节，本机作息仅有 ${slots.size} 节"
+                    runCatching{officeWeeks(r.required("SKZC"))}.isFailure->"上课周次缺失或无效"
+                    else->"教务日期或课程字段无效"
+                }
+            }.getOrDefault("教务课程字段无效")
+            skipped+="$name · $reason"
             continue
         }
         if(result.size+batch.size>1600)throw OfficeProblem("课次数超出上限")
@@ -201,7 +218,11 @@ private suspend fun OfficeCall.exams(term:String,codes:MutableMap<String,String>
         val start=m?.let{parseClock(it[4])}
         val end=m?.let{parseClock(it[5])}
         if(name.isBlank() || day==null || start==null || end==null || end<=start){
-            pending+=listOf(name.ifBlank{"课程名称待核对"},time).filter{it.isNotBlank()}.joinToString(" · ")
+            pending+=name.ifBlank{"未命名考试"}+" · "+when{
+                name.isBlank()->"教务缺少考试名称"
+                time.isBlank()->"教务缺少考试时间"
+                else->"考试日期或起止时间无效"
+            }
             return@mapNotNull null
         }
         fun optional(key:String)=runCatching{r.field(key)}.getOrDefault("")
@@ -249,20 +270,25 @@ internal suspend fun AcademicSnapshot.readOffice(slots:List<Period>,at:Long,call
         unscheduled=emptyList(),lessonTime=0,examTime=0,links=emptyList(),codes=emptyMap(),partialLessons=false,calendarMonday=0,skippedLessons=emptyList(),
         calendarAt=0,calendarWriteFailed=false,calendarSummary="",reviewLocal=emptyList(),protectedSources=emptyList())
     val identifiers=prior.codes.toMutableMap()
-    var next=prior.copy(owner=key,term=sessionTerm,expired=false,attempt=at,issue="")
+    val failures=mutableMapOf<String,String>()
+    var next=prior.copy(owner=key,term=sessionTerm,expired=false,attempt=at,issue="",
+        queryFailures=emptyMap(),repairedRows=emptyList(),blockedRows=emptyMap())
     val failed=mutableListOf<String>()
     val reasons=mutableListOf<String>()
     var needsLogin=false
     suspend fun part(label:String,read:suspend ()->Unit) {
         try {read()}catch(e:CancellationException){throw e}
         catch(e:OtherStudent){throw e}
-        catch(_:OfficeExpired){failed+=label;needsLogin=true}
-        catch(e:Exception){failed+=label;reasons+="$label · "+officeReason(e)}
+        catch(_:OfficeExpired){failed+=label;needsLogin=true;failures[label]="校方需要重新认证，请打开学校账号完成验证"}
+        catch(e:Exception){failed+=label;reasons+="$label · "+officeReason(e);failures[label]=officeReason(e)}
     }
     part("课表"){
         val rows=call.lessons(id,sessionTerm,officePeriods(slots),identifiers)
         if(rows.skipped.isNotEmpty())next=next.copy(skippedLessons=rows.skipped,partialLessons=true)
-        if(rows.items.isEmpty() && prior.lessons.isNotEmpty())throw OfficeProblem("本次课表为空，已保留上次结果")
+        if(rows.items.isEmpty() && prior.lessons.isNotEmpty()){
+            if(rows.skipped.isNotEmpty())throw OfficeProblem("本次课表均无法排入，已保留上次结果")
+            throw OfficeProblem("本次课表为空，已保留上次结果")
+        }
         next=next.copy(lessons=rows.items,lessonTime=at,partialLessons=rows.skipped.isNotEmpty(),
             calendarMonday=rows.first,skippedLessons=rows.skipped)
         if(rows.skipped.isNotEmpty())reasons+="课表 · 已跳过 ${rows.skipped.size} 条周次或节次不完整的课程"+if(rows.lastSlot>0)"，请在学期与作息补齐至第 ${rows.lastSlot} 节" else ""
@@ -288,7 +314,7 @@ internal suspend fun AcademicSnapshot.readOffice(slots:List<Period>,at:Long,call
         else->failed.joinToString("、")+"未更新"
     }
     val keys=(next.lessons+next.exams).mapTo(hashSetOf()){it.id}
-    return next.copy(codes=identifiers.filterKeys{it in keys},issue=(listOf(problem)+reasons).filter{it.isNotBlank()}.joinToString("\n"),partialAuth=needsLogin)
+    return next.copy(queryFailures=failures.filterKeys{it=="课表" || it=="考试"},codes=identifiers.filterKeys{it in keys},issue=(listOf(problem)+reasons).filter{it.isNotBlank()}.joinToString("\n"),partialAuth=needsLogin)
 }
 
 internal fun AcademicSnapshot.additions(d:Data,exam:Boolean):List<Course>{
