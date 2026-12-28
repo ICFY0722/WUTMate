@@ -2,12 +2,16 @@ package cn.wutmate.sources
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.webkit.CookieManager
 import android.webkit.WebStorage
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkerParameters
 import cn.wutmate.MateApp
 import cn.wutmate.data.Vault
@@ -161,9 +165,37 @@ class AcademicSync(private val app:MateApp) {
     val state=current.asStateFlow()
     private var loaded=false
     private val task="personal-office-v1"
+    private val initial="personal-office-catchup"
+    private var observer:ConnectivityManager.NetworkCallback?=null
+    private fun observeRoute(enabled:Boolean){
+        val cm=app.getSystemService(ConnectivityManager::class.java)
+        if(!enabled){
+            observer?.let{runCatching{cm.unregisterNetworkCallback(it)}}
+            observer=null
+        }else if(observer==null){
+            val callback=object:ConnectivityManager.NetworkCallback(){
+                private var last:Network?=null
+                override fun onCapabilitiesChanged(network:Network,caps:NetworkCapabilities){
+                    if(!caps.usableForSchool() || !caps.campusTransport()){last=null;return}
+                    if(last!=network){last=network;catchUp(arrival=true)}
+                }
+                override fun onLost(network:Network){if(last==network)last=null}
+            }
+            runCatching{cm.registerDefaultNetworkCallback(callback)}.onSuccess{observer=callback}
+        }
+    }
+    fun catchUp(arrival:Boolean=false){
+        val s=current.value
+        if(!s.periodicAllowed())return
+        val delay=s.nextCheckDelay(now(),arrival)
+        if(delay>0 && (!arrival || delay>5*MINUTE))return
+        val work=OneTimeWorkRequestBuilder<AcademicWorker>().setInitialDelay(delay+3000L,TimeUnit.MILLISECONDS).build()
+        WorkManager.getInstance(app).enqueueUniqueWork(initial,ExistingWorkPolicy.KEEP,work)
+    }
     private fun schedule(value:AcademicSnapshot) {
         val wm=WorkManager.getInstance(app)
-        if(!value.periodicAllowed()){wm.cancelUniqueWork(task);return}
+        observeRoute(value.periodicAllowed())
+        if(!value.periodicAllowed()){wm.cancelUniqueWork(task);wm.cancelUniqueWork(initial);return}
         val repeat=PeriodicWorkRequestBuilder<AcademicWorker>(3,TimeUnit.HOURS)
             .setInitialDelay(20,TimeUnit.MINUTES).build()
         wm.enqueueUniquePeriodicWork(task,ExistingPeriodicWorkPolicy.KEEP,repeat)
@@ -181,6 +213,7 @@ class AcademicSync(private val app:MateApp) {
             loaded=false
             ensureLoaded()
             schedule(current.value)
+            catchUp()
         }
     }
     private fun persist(s:AcademicSnapshot) {
@@ -192,8 +225,9 @@ class AcademicSync(private val app:MateApp) {
             ensureLoaded()
             val old=current.value
             require(old.linked && (!enable || !old.expired))
-            persist(old.copy(auto=enable))
+            persist(old.copy(auto=enable,lastCalendarCheck=if(enable)0 else old.lastCalendarCheck))
             schedule(current.value)
+            if(enable)catchUp()
         }
     }
 
@@ -218,9 +252,12 @@ class AcademicSync(private val app:MateApp) {
             if(!login && (!old.linked || old.expired && !old.canRecover()))return@withLock "请先登录学校账号"
             if(!login && school.interactive)return@withLock "请先完成学校验证"
             val at=now()
-            if(background && (!old.auto || at-old.attempt in 0 until (30*MINUTE)))return@withLock "暂未到同步时间"
             val cm=app.getSystemService(ConnectivityManager::class.java)
-            if(cm.activeNetwork?.let(cm::getNetworkCapabilities)?.usableForSchool()!=true)
+            val route=cm.activeNetwork?.let(cm::getNetworkCapabilities)
+            if(background && (!old.auto || old.lastCalendarCheck>0 && at-old.lastCalendarCheck in 0 until
+                (if(route?.campusTransport()==true && (old.lessonTime!=old.lastCalendarCheck || old.examTime!=old.lastCalendarCheck))5*MINUTE else 30*MINUTE)))
+                return@withLock "暂未到同步时间"
+            if(route?.usableForSchool()!=true)
                 return@withLock "请先连接可用网络，必要时连接校园网"
             val slots=app.store.load().term.slots
             var verified=false
@@ -228,7 +265,7 @@ class AcademicSync(private val app:MateApp) {
             var claimed=false
             val fresh=try {
                 val jar=withContext(Dispatchers.Main.immediate){CookieManager.getInstance()}
-                val client=PersonalOffice(jar,app,oneTap)
+                val client=PersonalOffice(jar,app,oneTap || login || old.auto)
                 val result=withTimeoutOrNull(125_000){
                     try {
                         old.readWithRecovery(slots,at,login,client::read,client::recover)
@@ -270,7 +307,12 @@ class AcademicSync(private val app:MateApp) {
                 else old.copy(expired=old.expired || login,attempt=at,issue="暂时未能核对教务账号，请检查校园网和登录状态")
             }
             currentCoroutineContext().ensureActive()
-            val next=if(login && verified)fresh.copy(auto=true) else fresh
+            val checked=fresh.copy(auto=fresh.auto || login && verified,lastCalendarCheck=at)
+            val next=if(verified && checked.canWriteCalendar(oneTap)){
+                try{commitCalendar(old,checked,slots,oneTap)}
+                catch(e:CancellationException){throw e}
+                catch(_:Exception){checked.copy(issue=listOf(checked.issue,"教务已查询，日程未写入，请核对作息和剩余空间后刷新").filter{it.isNotEmpty()}.joinToString("\n"))}
+            }else checked
             persist(next)
             if(verified && (claimed || login && continued && old.issue==CHALLENGE)){
                 grant()?.takeIf{it.pending && it.matches(next)}?.let{saveGrant(it.verified())}
@@ -280,19 +322,22 @@ class AcademicSync(private val app:MateApp) {
             }
             if(!verified && next.expired && !login && (signIn!=null || enrolled.value))school.notifyUser()
             schedule(next)
-            if(oneTap && verified && !next.expired && (next.lessonTime==at || next.examTime==at)){
-                var plan:OfficeImport?=null
-                app.store.update{d->
-                    require(d.term.slots==slots){"节次已变化，请重新导入"}
-                    val batch=next.planImport(d)
-                    plan=batch
-                    d.importBoth(batch)
-                }
-                return@withLock listOfNotNull(plan?.summary(),next.issue.takeIf{it.isNotBlank()}).joinToString("\n")
-            }
+            if(next.calendarAt==at && verified)
+                return@withLock listOf(next.calendarSummary,next.issue).filter{it.isNotBlank()}.joinToString("\n")
             next.issue.ifBlank{if(next.lastRecovered==at)"已自动恢复登录并同步教务" else "已更新本科教务数据"}
         }
     }
+    internal suspend fun commitCalendar(old:AcademicSnapshot,checked:AcademicSnapshot,slots:List<Period>,explicit:Boolean):AcademicSnapshot{
+        var state=checked
+        app.store.update{d->
+            require(d.term.slots==slots){"节次已变化，请重新同步"}
+            val result=checked.mergeCalendar(old,d,explicit)
+            state=result.state
+            result.data
+        }
+        return state
+    }
+
     suspend fun apply(s:AcademicSnapshot,preview:Data,exam:Boolean,ids:Set<String>)=withContext(Dispatchers.IO){
         gate.withLock{
             require(s==current.value){"教务数据已更新，请重新核对"}

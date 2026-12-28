@@ -21,7 +21,10 @@ internal fun schoolAddress(url:String,home:Boolean=false):Boolean=runCatching {
     val term:String="",val lessons:List<Course> = emptyList(),val exams:List<Course> = emptyList(),
     val unscheduled:List<String> = emptyList(),val grades:List<SchoolGrade> = emptyList(),
     val lessonTime:Long=0,val examTime:Long=0,val gradeTime:Long=0,
-    val recover:Boolean=true,val partialAuth:Boolean=false,val lastRecoveryAttempt:Long=0,val lastRecovered:Long=0
+    val recover:Boolean=true,val partialAuth:Boolean=false,val lastRecoveryAttempt:Long=0,val lastRecovered:Long=0,
+    val links:List<OfficeLink> = emptyList(),val codes:Map<String,String> = emptyMap(),val partialLessons:Boolean=false,
+    val lastCalendarCheck:Long=0,val calendarAt:Long=0,val calendarSummary:String="",val reviewLocal:List<String> = emptyList(),
+    val protectedSources:List<String> = emptyList()
 ) {
     val linked get()=owner.isNotEmpty()
     fun status()=when{
@@ -81,8 +84,13 @@ private fun JsonObject.maybeRows(key:String):List<JsonObject>{
     if(data==JsonNull)return emptyList()
     return if(data is JsonObject)data.rows("rows") else rows(key)
 }
+private fun JsonObject.courseKey():String{
+    val code=field("KCH")
+    return if(code.isEmpty() || code=="-")"" else stableHash(code+"|"+field("KXH"))
+}
+
 private data class LessonBatch(val items:List<Course>,val skipped:Int,val lastSlot:Int)
-private suspend fun OfficeCall.lessons(id:String,term:String,slots:List<Period>):LessonBatch{
+private suspend fun OfficeCall.lessons(id:String,term:String,slots:List<Period>,codes:MutableMap<String,String>):LessonBatch{
     val timetable=this(OfficeApi.LESSONS,mapOf("XH" to id,"XNXQDM" to term)).module("cxxskcb")
     val list=timetable.rows("rows")
     val total=timetable.field("totalSize").toIntOrNull()
@@ -114,6 +122,8 @@ private suspend fun OfficeCall.lessons(id:String,term:String,slots:List<Period>)
             }
         }catch(_:IllegalArgumentException){skipped++;continue}
         if(result.size+batch.size>1600)throw OfficeProblem("课次数超出上限")
+        val code=r.courseKey()
+        if(code.isNotEmpty())batch.forEach{codes[it.id]=code}
         result+=batch
     }
     if(result.isEmpty() && skipped>0)throw OfficeProblem(if(lastSlot>0)"请在学期与作息补齐至第 $lastSlot 节" else "课程缺少有效的周次或节次")
@@ -121,7 +131,7 @@ private suspend fun OfficeCall.lessons(id:String,term:String,slots:List<Period>)
 }
 
 private val examSlot=Regex("""^(20\d{2})[-年/](\d{1,2})[-月/](\d{1,2})日?\s*(?:\[[^\]]+]|[（(][^）)]+[）)])?\s*(\d{1,2}[:：]\d{2})\s*[-~至—–～]\s*(\d{1,2}[:：]\d{2})(?!\d)""")
-private suspend fun OfficeCall.exams(term:String):Pair<List<Course>,List<String>> {
+private suspend fun OfficeCall.exams(term:String,codes:MutableMap<String,String>):Pair<List<Course>,List<String>> {
     val raw=this(OfficeApi.EXAMS,mapOf("XNXQDM" to term))
     val obj=if("arranged" in raw || "notArranged" in raw)raw else raw.obj("datas")
     if(listOf("arranged","notArranged").none{obj[it] is JsonArray || obj[it] is JsonObject})
@@ -141,7 +151,10 @@ private suspend fun OfficeCall.exams(term:String):Pair<List<Course>,List<String>
         }
         val seat=r.field("ZWH")
         Course(name=name,exam=true,onDay=day,start=start,end=end,place=r.field("JASMC"),teacher=r.field("SKJS"),
-            memo=if(seat.isBlank() || seat=="-")"本科教务考试" else "本科教务考试 · 座位 $seat").stamped()
+            memo=if(seat.isBlank() || seat=="-")"本科教务考试" else "本科教务考试 · 座位 $seat").stamped().also{exam->
+                val code=r.courseKey()
+                if(code.isNotEmpty())codes[exam.id]=code
+            }
     }
     return arranged.distinctBy{it.id}.sortedWith(chronological) to pending.distinct()
 }
@@ -173,7 +186,9 @@ internal suspend fun AcademicSnapshot.readOffice(slots:List<Period>,at:Long,call
     val key=stableHash("office-user|"+id)
     if(linked && owner!=key)throw OtherStudent()
     val prior=if(sessionTerm==term)this else copy(lessons=emptyList(),exams=emptyList(),
-        unscheduled=emptyList(),lessonTime=0,examTime=0)
+        unscheduled=emptyList(),lessonTime=0,examTime=0,links=emptyList(),codes=emptyMap(),partialLessons=false,
+        calendarAt=0,calendarSummary="",reviewLocal=emptyList(),protectedSources=emptyList())
+    val identifiers=prior.codes.toMutableMap()
     var next=prior.copy(owner=key,term=sessionTerm,expired=false,attempt=at,issue="")
     val failed=mutableListOf<String>()
     val reasons=mutableListOf<String>()
@@ -185,13 +200,13 @@ internal suspend fun AcademicSnapshot.readOffice(slots:List<Period>,at:Long,call
         catch(e:Exception){failed+=label;reasons+="$label · "+officeReason(e)}
     }
     part("课表"){
-        val rows=call.lessons(id,sessionTerm,slots)
+        val rows=call.lessons(id,sessionTerm,slots,identifiers)
         if(rows.items.isEmpty() && prior.lessons.isNotEmpty())throw OfficeProblem("本次课表为空，已保留上次结果")
-        next=next.copy(lessons=rows.items,lessonTime=at)
+        next=next.copy(lessons=rows.items,lessonTime=at,partialLessons=rows.skipped>0)
         if(rows.skipped>0)reasons+="课表 · 已跳过 ${rows.skipped} 条周次或节次不完整的课程"+if(rows.lastSlot>0)"，请在学期与作息补齐至第 ${rows.lastSlot} 节" else ""
     }
     part("考试"){
-        val (rows,waiting)=call.exams(sessionTerm)
+        val (rows,waiting)=call.exams(sessionTerm,identifiers)
         require(rows.isNotEmpty() || prior.exams.isEmpty() || waiting.isNotEmpty())
         next=next.copy(exams=rows,unscheduled=waiting,examTime=at)
     }
@@ -209,14 +224,16 @@ internal suspend fun AcademicSnapshot.readOffice(slots:List<Period>,at:Long,call
         needsLogin->failed.joinToString("、")+"未更新，请重新验证学校账号"
         else->failed.joinToString("、")+"未更新"
     }
-    return next.copy(issue=(listOf(problem)+reasons).filter{it.isNotBlank()}.joinToString("\n"),partialAuth=needsLogin)
+    val keys=(next.lessons+next.exams).mapTo(hashSetOf()){it.id}
+    return next.copy(codes=identifiers.filterKeys{it in keys},issue=(listOf(problem)+reasons).filter{it.isNotBlank()}.joinToString("\n"),partialAuth=needsLogin)
 }
 
 internal fun AcademicSnapshot.additions(d:Data,exam:Boolean):List<Course>{
     if(expired || attempt==0L || (if(exam)examTime else lessonTime)!=attempt)return emptyList()
     val rows=if(exam)exams else lessons
     val ids=d.courses.mapTo(hashSetOf()){it.id}
-    return rows.filter{r->r.id !in ids && d.classes(r.onDay).none{it.name==r.name && it.exam==r.exam &&
+    val protected=protectedSources.toHashSet()
+    return rows.filter{r->r.id !in protected && r.id !in ids && d.classes(r.onDay).none{it.name==r.name && it.exam==r.exam &&
         it.start==r.start && it.end==r.end && (it.place==r.place || it.place.isBlank() || r.place.isBlank())}}
 }
 internal fun Data.acceptAcademic(preview:Data,s:AcademicSnapshot,exam:Boolean,selected:Set<String>):Data {

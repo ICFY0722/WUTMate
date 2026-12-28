@@ -21,6 +21,21 @@ class AcademicTest {
     private val call:OfficeCall={api,_->obj(payload.getValue(api))}
     private fun sync(s:AcademicSnapshot=source,at:Long=stamp,read:OfficeCall=call)=runBlocking{s.readOffice(defaultPeriods(),at,read)}
 
+    @Test fun verifiedOfficeResponsesChangeTimetableAndSeatWithoutManualImport(){
+        fun replay(old:AcademicSnapshot,at:Long,room:String,seat:String)=sync(old,at){api,_->
+            obj(payload.getValue(api).replace("\"KCM\":\"算法\"","\"KCH\":\"LAB1\",\"KCM\":\"算法\"")
+                .replace("楼一",room).replace("\"ZWH\":32","\"ZWH\":$seat"))
+        }
+        val login=replay(source,stamp,"南楼","1").copy(auto=true).mergeCalendar(source,Data())
+        assertEquals(4,login.state.codes.size)
+        val next=replay(login.state,stamp+180*MINUTE,"北楼","2").mergeCalendar(login.state,login.data)
+        assertEquals(4,next.data.courses.size)
+        assertEquals(3,next.data.courses.count{it.place=="北楼"})
+        assertTrue(next.data.courses.single{it.exam}.memo.endsWith("座位 2"))
+        assertEquals(login.data.courses.map{it.id},next.data.courses.map{it.id})
+        assertTrue(next.state.reviewLocal.isEmpty())
+    }
+
     @Test fun oneTapAddsBothOnlyOnceAndCanUndo(){
         val s=sync()
         val d=Data()

@@ -110,6 +110,7 @@ class MainActivity:FragmentActivity() {
     override fun onResume() {
         super.onResume()
         u.app.notifier.request()
+        u.app.academic.catchUp()
         cn.wutmate.sources.Jobs.enqueueDue(u.app,false)
         cn.wutmate.sources.IwutBridge.refreshIfDue(u.app)
         u.tick=now()

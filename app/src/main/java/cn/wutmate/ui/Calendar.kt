@@ -128,7 +128,9 @@ import kotlinx.serialization.encodeToString
         }
     }) {
         if(office.linked && (!office.expired || office.canRecover()))item {
-            Action("一键导入课表和考试",R.drawable.ic_import,Modifier.fillMaxWidth(),secondary=true){
+            if(office.auto)LinkButton(if(office.issue.isNotBlank() || office.reviewLocal.isNotEmpty())"教务同步有待核对项" else "课表和考试已开启自动同步"){
+                u.open(Dest.ACADEMIC)
+            }else Action("一键导入课表和考试",R.drawable.ic_import,Modifier.fillMaxWidth(),secondary=true){
                 u.work("正在查询课程和考试"){u.showOfficeImport()}
             }
         }

@@ -141,6 +141,29 @@ class DeviceIntegrationTest {
         runPage("location.href='$OFFICE_HOME'",SignInResult.CHALLENGE_REQUIRED,"<input id='captcha'>")
     }
 
+    @Test fun schoolLoginAndBackgroundMergeShareThePersistentCalendar()=runBlocking<Unit>{
+        isolated()
+        val saved=app.store.load()
+        val sync=cn.wutmate.sources.AcademicSync(app)
+        val slots=Data().term.slots
+        val a=Course(id="jw_lesson",name="测试课次",onDay=today()+1)
+        val b=Course(id="jw_exam",name="测试考试",onDay=today()+7,exam=true)
+        try{
+            app.store.update{Data()}
+            val first=AcademicSnapshot(owner="fixture",term="test",auto=true,attempt=10,lessonTime=10,
+                examTime=10,lessons=listOf(a),exams=listOf(b))
+            val imported=sync.commitCalendar(AcademicSnapshot(),first,slots,false)
+            assertEquals(2,app.store.load().courses.size)
+            val next=imported.copy(attempt=20,examTime=20,exams=listOf(b.copy(id="jw_move",place="新考场")))
+            val changed=sync.commitCalendar(imported,next,slots,false)
+            sync.commitCalendar(changed,changed,slots,false)
+            val result=app.store.load()
+            assertEquals(2,result.revisions.size)
+            assertEquals(b.copy(place="新考场"),result.courses.single{it.exam})
+            assertTrue(a in result.courses)
+        }finally{app.store.update{saved}}
+    }
+
     @Test fun encryptedOfficeCacheReopensPausesAndClears()=runBlocking<Unit>{
         isolated()
         val vault=cn.wutmate.data.Vault(app)

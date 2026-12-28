@@ -240,6 +240,15 @@ class UserFlowsTest {
             ui.runOnUiThread{hub.open(Dest.ACADEMIC)}
             waitFor("学校账号")
             findRow("一键导入课表和考试")
+            val active=s.copy(auto=true,lastCalendarCheck=at,calendarAt=at,calendarSummary="本次没有新增或变更")
+            vault.set(key,kotlinx.serialization.json.Json.encodeToString(AcademicSnapshot.serializer(),active))
+            runBlocking{app.academic.start()}
+            findRow("本次没有新增或变更")
+            findRow("查看修改记录")
+            ui.onNodeWithText("一键导入课表和考试").assertDoesNotExist()
+            findRow("自动同步教务");tap("自动同步教务")
+            ui.waitUntil(8000){!app.academic.state.value.auto}
+            findRow("一键导入课表和考试")
             findRow("自动恢复登录");tap("自动恢复登录")
             ui.waitUntil(8000){!app.academic.state.value.recover}
             tap("自动恢复登录")

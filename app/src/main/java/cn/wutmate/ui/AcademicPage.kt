@@ -69,6 +69,10 @@ internal suspend fun Hub.showOfficeImport(){
     val exam=tab==1
     val rows=when(tab){0->s.lessons;1->s.exams;else->emptyList()}
     val additions=remember(s,d.courses,d.term,tab){if(tab==2)emptyList() else s.additions(d,exam)}
+    val review=remember(s.reviewLocal,d.courses){
+        val ids=s.reviewLocal.toHashSet()
+        d.courses.filter{it.id in ids}.sortedBy{it.onDay}
+    }
     val fresh=remember(additions){additions.mapTo(hashSetOf()){it.id}}
     val conflict=remember(additions,d.courses,d.term){
         val days=additions.groupBy{it.onDay}
@@ -80,7 +84,7 @@ internal suspend fun Hub.showOfficeImport(){
     fun login(){
         val subscribe=notifications && !portal.enabled
         val extra=if(subscribe)"同时独立开启综合信息网订阅，使用未加密的校方 HTTP 地址，退出教务后仍可收取。请核对重要事项。" else ""
-        u.confirm("登录并开启教务同步","仅在校方页面登录本人本科账号。理小伴使用本应用的登录会话查询课表、考试和成绩，约每 3 小时更新。教务会话失效时可通过校方统一认证自动恢复。仅在另行开启密码自动登录后，才会加密保存你提供的密码。教务缓存加密留在本机，退出时清除。请遵守学校的账号和数据使用规定。$extra","继续登录"){
+        u.confirm("登录并开启教务同步","仅在校方页面登录本人本科账号。登录后自动把本学期课表和考试加入本机日程，约每 3 小时同步新增、调课和考试变动，并查询成绩。冲突和手动修改项保留待核对。可随时暂停或在修改记录撤销。教务会话失效时可通过校方统一认证自动恢复。仅在另行开启密码自动登录后，才会加密保存你提供的密码。教务缓存加密留在本机，退出时清除。请遵守学校的账号和数据使用规定。$extra","继续登录"){
             awaiting=subscribe
             u.open(Dest.SCHOOL_LOGIN,id=if(subscribe)"portal" else "")
         }
@@ -92,19 +96,19 @@ internal suspend fun Hub.showOfficeImport(){
     }){
         item {
             FormBlock("武汉理工大学 · 本科教务"){
-                if(s.linked && (!s.expired || s.canRecover())){
+                if(s.linked && !s.auto && (!s.expired || s.canRecover())){
                     Action("一键导入课表和考试",R.drawable.ic_import,Modifier.fillMaxWidth()){
                         u.work("正在查询课程和考试"){
                             u.showOfficeImport()
                         }
                     }
-                    Note("查询本人本科教务，直接加入无冲突的新日程。已有记录不变，可在修改记录撤销。")
+                    Note("本次同步新增和可确认的变动，保留手动修改。可在修改记录撤销。")
                 }
                 if(!s.linked || s.expired){
                     Body(when{
                         s.expired && s.canRecover()->"正在等待恢复教务登录。已保存的结果仍可查看。"
                         s.expired->"学校需要本人确认。已保存的数据仍可离线查看。"
-                        else->"登录后自动查询本学期课表、考试安排和历次成绩。"
+                        else->"登录后自动导入课表和考试，持续同步变动，并查询历次成绩。"
                     })
                     Note("教务登录过期时先尝试统一认证。学校要求验证时，可用手机密码管理器填入已保存的账号和密码。")
                     if(!portal.enabled)Toggle("同时收取校内通知",notifications,"登录成功后订阅综合信息网。需要校园网及本地网络权限。"){notifications=it}
@@ -113,8 +117,13 @@ internal suspend fun Hub.showOfficeImport(){
                     }else Action(if(s.expired)"重新登录" else "登录学校账号",R.drawable.ic_shield_check,Modifier.fillMaxWidth()){login()}
                 }else{
                     Lead(s.term+" 学期")
-                    Toggle("自动同步教务",s.auto,"约每 3 小时检查，系统省电时可能延后"){v->
+                    Toggle("自动同步教务",s.auto,"自动导入课表和考试，约每 3 小时检查变动。系统省电时可能延后。"){v->
                         u.work{sync.automatic(v)}
+                    }
+                    if(s.calendarAt>0){
+                        Note("课表和考试  "+timestamp(s.calendarAt))
+                        Body(s.calendarSummary)
+                        LinkButton("查看修改记录"){u.open(Dest.HISTORY)}
                     }
                     Toggle("自动恢复登录",s.recover,"优先使用仍有效的统一认证。关闭也会删除自动登录密码。"){v->
                         u.work{sync.recovery(v)}
@@ -140,7 +149,7 @@ internal suspend fun Hub.showOfficeImport(){
                 }
                 if(s.linked || s.expired || s.issue.isNotBlank()){
                     LinkButton("退出并清除教务缓存",colors.error){
-                        u.confirm("退出学校账号","移除本应用的学校登录、保存的密码和教务查询结果，停止自动同步。保留已确认的课程、考试和独立订阅的校内通知。","退出"){
+                        u.confirm("退出学校账号","移除本应用的学校登录、保存的密码和教务查询结果，停止自动同步。保留已导入的课程、考试和独立订阅的校内通知。","退出"){
                             u.work("正在退出"){sync.clear();reveal=false;u.toast("已退出学校账号")}
                         }
                     }
@@ -161,6 +170,13 @@ internal suspend fun Hub.showOfficeImport(){
             }
         }
         if(s.linked){
+            if(review.isNotEmpty())item{Heading("保留的本机日程 · 请核对")}
+            items(review){c->
+                Sheet(onTap={u.open(Dest.COURSE_INFO,c.id,c.onDay)}){
+                    Lead(c.name)
+                    Note("${date(c.onDay)}  ${clock(c.start)}–${clock(c.end)}  ${c.place}")
+                }
+            }
             item{Choices(listOf("课表","考试","成绩"),tab){tab=it;reveal=false}}
             val last=when(tab){0->s.lessonTime;1->s.examTime;else->s.gradeTime}
             item{
@@ -207,6 +223,7 @@ internal suspend fun Hub.showOfficeImport(){
                     Lead(c.name)
                     Body("${date(c.onDay)}  ${weekName(c.onDay)}  ${clock(c.start)}–${clock(c.end)}")
                     Note(listOf(c.place,c.teacher,c.memo).filter{it.isNotBlank()}.joinToString(" · "))
+                    if(c.id in s.protectedSources)Note("已保留本机安排，请核对教务变动",color=colors.tertiary)
                     if(c.id in fresh)Toggle(if(c.id in conflict)"时间冲突，核对后选择" else "加入课表",c.id in picked){yes->
                         picked=if(yes)picked+c.id else picked-c.id
                     }
