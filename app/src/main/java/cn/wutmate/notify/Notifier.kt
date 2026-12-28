@@ -128,6 +128,13 @@ class Notifier(private val app:MateApp) {
         return PendingIntent.getBroadcast(app,id,i,PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT)
     }
 
+    internal fun dismissAcademic(){nm.cancel(OFFICE_REF.hashCode())}
+    internal fun academic(s:Data,batch:OfficeChanges):Boolean{
+        val configured=s.reminders.defaults[Channel.CHANGE]
+        val rule=(configured?:standard(Channel.CHANGE).copy(privateText=false)).copy(lock=2)
+        return post(s,Alert(OFFICE_REF,OFFICE_REF,OFFICE_REF,batch.at,Channel.CHANGE,batch.title,batch.preview(),rule))
+    }
+
     fun test(s:Data,rule:AlertRule=AlertRule()):Boolean {
         val t=now()
         return post(s,Alert("test","test","",t,Channel.BRIEF,"理小伴提醒测试","已发出测试通知。实际响铃和振动取决于系统设置。",rule))
@@ -148,10 +155,12 @@ class Notifier(private val app:MateApp) {
         val visibility=when(r.lock){1->NotificationCompat.VISIBILITY_PUBLIC;2->NotificationCompat.VISIBILITY_SECRET;else->NotificationCompat.VISIBILITY_PRIVATE}
         val sound=if(rings)r.tone.takeIf{it.startsWith("content://")}?.let(Uri::parse)?:RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION) else null
         // Notification channels are immutable after creation. Reuse the channel for the same sound policy.
-        val channel="mate.${a.type.name}."+listOf(method.name,level,sound?.toString(),r.vibration,visibility).hashCode().toUInt().toString(16)
+        val office=a.key==OFFICE_REF
+        val label=if(office)"课表和考试变动" else a.type.label
+        val channel=(if(office)"mate.office." else "mate.${a.type.name}.")+listOf(method.name,level,sound?.toString(),r.vibration,visibility).hashCode().toUInt().toString(16)
         if(nm.getNotificationChannel(channel)==null) {
-            val nc=NotificationChannel(channel,"${a.type.label} · ${method.label}",level).apply {
-                description="理小伴的${a.type.label}提醒"
+            val nc=NotificationChannel(channel,"$label · ${method.label}",level).apply {
+                description="理小伴的${label}提醒"
                 lockscreenVisibility=visibility
                 setSound(sound,AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build())
                 if(vibrate)vibrationPattern=when(r.vibration) {
@@ -165,17 +174,17 @@ class Notifier(private val app:MateApp) {
         }
         if(nm.getNotificationChannel(channel)?.importance==NotificationManager.IMPORTANCE_NONE)return false
         val conceal=r.privateText||s.options.lock||s.options.hideContent
-        val tab=when(a.type) {
+        val tab=if(office)4 else when(a.type) {
             Channel.TASK->3
             Channel.EXAM,Channel.LESSON->1
             Channel.BRIEF,Channel.TOMORROW->0
             else->2
         }
         val id=if(a.key=="test")811 else a.ref.ifBlank{a.type.name}.hashCode()
-        val title=if(conceal)"理小伴 · ${a.type.label}"else a.title
+        val title=if(conceal)"理小伴 · $label"else a.title
         val content=if(conceal)"打开应用查看详情"else a.detail
         val builder=NotificationCompat.Builder(app,channel)
-            .setSmallIcon(R.drawable.ic_notification).setContentTitle(title).setContentText(content)
+            .setSmallIcon(R.drawable.ic_notification).setContentTitle(title).setContentText(if(office)content.replace('\n',' ') else content)
             .setStyle(NotificationCompat.BigTextStyle().bigText(content))
             .setVisibility(when{
                 r.lock==2->NotificationCompat.VISIBILITY_SECRET
@@ -184,7 +193,7 @@ class Notifier(private val app:MateApp) {
             })
             .setAutoCancel(true).setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setContentIntent(launchIntent(app,id,tab,a.ref))
-        if(a.key!="test") {
+        if(!office && a.key!="test") {
             val basis=s.snoozeBasis(a.ref,a.type)
             builder.addAction(0,"稍后 ${s.reminders.snooze} 分钟",action(LATER,a,id,basis))
             if(a.task && !s.options.lock)builder.addAction(0,"完成",action(DONE,a,id,basis))
@@ -220,6 +229,7 @@ class Notifier(private val app:MateApp) {
     }
 
     companion object {
+        internal const val OFFICE_REF="@office-changes"
         const val TICK="cn.wutmate.ALARM"
         const val DONE="cn.wutmate.COMPLETE"
         const val LATER="cn.wutmate.SNOOZE"

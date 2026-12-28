@@ -164,6 +164,56 @@ class DeviceIntegrationTest {
         }finally{app.store.update{saved}}
     }
 
+    @Test fun schoolChangesPostDetailsOnceAndRespectPrivacy()=runBlocking<Unit>{
+        isolated()
+        val sync=cn.wutmate.sources.AcademicSync(app)
+        val manager=app.getSystemService(NotificationManager::class.java)
+        val vault=cn.wutmate.data.Vault(app)
+        val saved=app.store.load()
+        check(!vault.contains(cn.wutmate.sources.AcademicSync.STORE_KEY))
+        val at=now()
+        val initial=Course(id="jw_fixture",name="模拟考试",onDay=today()+9,place="旧考场",exam=true)
+        fun state(t:Long,c:Course)=AcademicSnapshot(owner="fixture",term="test",attempt=t,examTime=t,exams=listOf(c))
+        fun notice()=manager.activeNotifications.firstOrNull{it.id==Notifier.OFFICE_REF.hashCode()}?.notification
+        try{
+            app.store.update{Data()}
+            app.notifier.dismissAcademic()
+            val first=sync.publishCalendar(AcademicSnapshot(),state(at,initial))
+            assertTrue(first.changes.isEmpty())
+            val moved=initial.copy(id="jw_moved",place="新考场",memo="本科教务考试 · 座位 18")
+            val next=sync.publishCalendar(first,state(at+1,moved))
+            awaitCondition{notice()!=null}
+            val n=checkNotNull(notice())
+            val text=n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+            assertTrue("旧考场 → 新考场" in text && "座位 未公布 → 18" in text)
+            assertEquals(Notification.VISIBILITY_SECRET,n.visibility)
+            assertNotNull(n.contentIntent)
+            assertEquals(1,next.changes.size)
+            app.notifier.dismissAcademic()
+            awaitCondition{notice()==null}
+            val repeated=sync.publishCalendar(next,next.copy(attempt=at+2,examTime=at+2))
+            delay(300)
+            assertNull(notice())
+            val reopened=cn.wutmate.sources.AcademicSync(app)
+            reopened.start()
+            assertEquals(next.changes,reopened.state.value.changes)
+            app.store.update{it.copy(options=Options(hideContent=true))}
+            val hidden=sync.publishCalendar(repeated,state(at+3,initial))
+            awaitCondition{notice()!=null}
+            val redacted=checkNotNull(notice()).extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+            assertEquals("打开应用查看详情",redacted)
+            sync.changeAlerts(false)
+            awaitCondition{notice()==null}
+            val off=sync.publishCalendar(hidden,state(at+4,moved).copy(changeAlerts=false))
+            assertEquals(3,off.changes.size)
+            delay(300)
+            assertNull(notice())
+        }finally{
+            sync.clear()
+            app.store.update{saved}
+        }
+    }
+
     @Test fun encryptedOfficeCacheReopensPausesAndClears()=runBlocking<Unit>{
         isolated()
         val vault=cn.wutmate.data.Vault(app)

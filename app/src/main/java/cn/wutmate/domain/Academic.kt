@@ -24,7 +24,8 @@ internal fun schoolAddress(url:String,home:Boolean=false):Boolean=runCatching {
     val recover:Boolean=true,val partialAuth:Boolean=false,val lastRecoveryAttempt:Long=0,val lastRecovered:Long=0,
     val links:List<OfficeLink> = emptyList(),val codes:Map<String,String> = emptyMap(),val partialLessons:Boolean=false,
     val lastCalendarCheck:Long=0,val calendarAt:Long=0,val calendarSummary:String="",val reviewLocal:List<String> = emptyList(),
-    val protectedSources:List<String> = emptyList()
+    val protectedSources:List<String> = emptyList(),
+    val changeAlerts:Boolean=true,val changes:List<OfficeChanges> = emptyList()
 ) {
     val linked get()=owner.isNotEmpty()
     fun status()=when{

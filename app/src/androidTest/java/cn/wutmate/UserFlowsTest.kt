@@ -283,6 +283,28 @@ class UserFlowsTest {
             assertEquals(s.exams,app.store.state.value!!.courses)
         }finally{runBlocking{app.academic.clear()}}
     }
+    @Test fun officeNotificationOpensProtectedChangeHistory(){
+        val key=cn.wutmate.sources.AcademicSync.STORE_KEY
+        val vault=cn.wutmate.data.Vault(app)
+        check(!vault.contains(key))
+        val s=AcademicSnapshot(owner="fixture",term="test",changes=listOf(
+            OfficeChanges(now(),"test",listOf("考试 · 测试科目\n考场 东楼 → 西楼"))))
+        try{
+            vault.set(key,kotlinx.serialization.json.Json.encodeToString(AcademicSnapshot.serializer(),s))
+            runBlocking{app.academic.start()}
+            ui.runOnUiThread{
+                ui.activity.startActivity(android.content.Intent(ui.activity,MainActivity::class.java)
+                    .setAction("cn.wutmate.OPEN").addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    .putExtra("ref",cn.wutmate.notify.Notifier.OFFICE_REF).putExtra("tab",4))
+            }
+            waitFor("课表和考试变动")
+            waitFor("考场 东楼 → 西楼")
+            assertTrue(ui.runOnIdle{hub.containsSecret})
+            tap("查看本机课表")
+            waitFor("周视图")
+        }finally{runBlocking{app.academic.clear()}}
+    }
+
     @Test fun schoolAccountRequiresConsentAndDoesNotSubscribeOnCancel(){
         tap("我的")
         ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("学校账号"))

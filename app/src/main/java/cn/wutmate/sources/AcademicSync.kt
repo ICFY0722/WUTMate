@@ -231,6 +231,15 @@ class AcademicSync(private val app:MateApp) {
         }
     }
 
+    suspend fun changeAlerts(enable:Boolean)=withContext(Dispatchers.IO){
+        gate.withLock{
+            ensureLoaded()
+            require(current.value.linked)
+            persist(current.value.copy(changeAlerts=enable))
+            if(!enable)app.notifier.dismissAcademic()
+        }
+    }
+
     suspend fun recovery(enable:Boolean)=withContext(Dispatchers.IO){
         gate.withLock{
             ensureLoaded()
@@ -308,12 +317,12 @@ class AcademicSync(private val app:MateApp) {
             }
             currentCoroutineContext().ensureActive()
             val checked=fresh.copy(auto=fresh.auto || login && verified,lastCalendarCheck=at)
-            val next=if(verified && checked.canWriteCalendar(oneTap)){
+            val merged=if(verified && checked.canWriteCalendar(oneTap)){
                 try{commitCalendar(old,checked,slots,oneTap)}
                 catch(e:CancellationException){throw e}
                 catch(_:Exception){checked.copy(issue=listOf(checked.issue,"教务已查询，日程未写入，请核对作息和剩余空间后刷新").filter{it.isNotEmpty()}.joinToString("\n"))}
             }else checked
-            persist(next)
+            val next=if(verified)publishCalendar(old,merged) else merged.also(::persist)
             if(verified && (claimed || login && continued && old.issue==CHALLENGE)){
                 grant()?.takeIf{it.pending && it.matches(next)}?.let{saveGrant(it.verified())}
             }else if(verified && enrolled.value && grant()?.pending==true){
@@ -327,6 +336,19 @@ class AcademicSync(private val app:MateApp) {
             next.issue.ifBlank{if(next.lastRecovered==at)"已自动恢复登录并同步教务" else "已更新本科教务数据"}
         }
     }
+    // Persist the comparison baseline before posting. Repeated reads, app restarts
+    // and a disabled notification channel must not replay an old change.
+    internal suspend fun publishCalendar(old:AcademicSnapshot,merged:AcademicSnapshot):AcademicSnapshot{
+        val next=merged.recordChanges(old,app.store.load())
+        persist(next)
+        val batch=next.changes.firstOrNull()
+        if(next.changeAlerts && batch!=null && batch!=old.changes.firstOrNull()){
+            runCatching{app.notifier.academic(app.store.load(),batch)}
+                .onFailure{if(it is CancellationException)throw it}
+        }
+        return next
+    }
+
     internal suspend fun commitCalendar(old:AcademicSnapshot,checked:AcademicSnapshot,slots:List<Period>,explicit:Boolean):AcademicSnapshot{
         var state=checked
         app.store.update{d->
@@ -349,6 +371,7 @@ class AcademicSync(private val app:MateApp) {
         gate.withLock {
             saveGrant(null)
             withContext(Dispatchers.Main.immediate){school.discard()}
+            app.notifier.dismissAcademic()
             vault.erase(STORE_KEY)
             loaded=true
             current.value=AcademicSnapshot()

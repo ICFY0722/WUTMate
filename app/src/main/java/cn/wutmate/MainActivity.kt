@@ -84,6 +84,7 @@ class MainActivity:FragmentActivity() {
                 u.open(Dest.ACADEMIC)
                 if(u.app.academic.school.hasChallenge())u.open(Dest.SCHOOL_LOGIN,id="verify")
             }
+            else if(id==cn.wutmate.notify.Notifier.OFFICE_REF)u.open(Dest.ACADEMIC,id="changes")
             else if(id=="@brief")u.open(Dest.BRIEF)
             else if(id=="@today")u.atDate(u.day)
             else if(id=="@tasks")u.todoView=0

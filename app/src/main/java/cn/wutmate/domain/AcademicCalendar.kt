@@ -68,35 +68,16 @@ internal fun AcademicSnapshot.mergeCalendar(old:AcademicSnapshot,d:Data,explicit
             }else right+=c
         }
 
-        // Pair exact versions first, then unique time slots, days and remaining
-        // occurrences. A many-to-many reschedule cannot be inferred from row order.
-        fun matches(a:OfficeLink,b:Course):Boolean{
-            val code=codes[b.id].orEmpty()
-            return if(a.code.isNotBlank() && code.isNotBlank())a.code==code else a.saved.name==b.name
-        }
-        fun pair(scope:(Course,Course)->Boolean){
-            val pairs=right.mapNotNull{r->
-                val p=left.singleOrNull{matches(it,r) && scope(it.saved,r)}?:return@mapNotNull null
-                if(right.count{matches(p,it) && scope(p.saved,it)}!=1)return@mapNotNull null
-                p to r
-            }
-            for((p,r) in pairs){
-                left.remove(p)
-                right.remove(r)
-                val code=codes[r.id].orEmpty().ifBlank{p.code}
-                when {
-                    current[p.saved.id]==p.saved && (exam || !partialLessons)->proposals+=Proposal(r,p,code)
-                    current[p.saved.id]==r.copy(id=p.saved.id)->links[p.saved.id]=OfficeLink(r.id,current.getValue(p.saved.id),code)
-                    else->{ignored+=r.id;unresolved+=p.saved.id}
-                }
+        pairChanges(left,right){p,r->
+            val code=codes[r.id].orEmpty().ifBlank{p.code}
+            when {
+                current[p.saved.id]==p.saved && (exam || !partialLessons)->proposals+=Proposal(r,p,code)
+                current[p.saved.id]==r.copy(id=p.saved.id)->links[p.saved.id]=OfficeLink(r.id,current.getValue(p.saved.id),code)
+                else->{ignored+=r.id;unresolved+=p.saved.id}
             }
         }
-        pair{a,b->a.onDay==b.onDay && a.start==b.start}
-        pair{a,b->a.onDay==b.onDay}
-        pair{a,b->monday(a.onDay)==monday(b.onDay)}
-        pair{_,_->true}
         for(c in right){
-            if(left.any{matches(it,c)} || c.id in current || c.id in links){
+            if(left.any{sameSubject(it,c)} || c.id in current || c.id in links){
                 held++
                 ignored+=c.id
             }else if(d.classes(c.onDay).none{c.equivalent(it)}){
@@ -138,4 +119,30 @@ internal fun AcademicSnapshot.mergeCalendar(old:AcademicSnapshot,d:Data,explicit
     val snapshot=copy(links=links.values.toList(),calendarAt=attempt,calendarSummary=summary,
         reviewLocal=(keepReviews+missing+unresolved).distinct(),protectedSources=ignored.toList())
     return CalendarMerge(snapshot,updated,summary)
+}
+
+internal fun AcademicSnapshot.sameSubject(a:OfficeLink,b:Course):Boolean{
+    val code=codes[b.id].orEmpty()
+    return if(a.code.isNotBlank() && code.isNotBlank())a.code==code else a.saved.name==b.name
+}
+
+// Caller has eliminated exact versions. Consume only unambiguous pairs,
+// independently of the order of records returned by the school.
+internal fun AcademicSnapshot.pairChanges(left:MutableList<OfficeLink>,right:MutableList<Course>,accept:(OfficeLink,Course)->Unit){
+    fun pair(scope:(Course,Course)->Boolean){
+        val pairs=right.mapNotNull{r->
+            val p=left.singleOrNull{sameSubject(it,r) && scope(it.saved,r)}?:return@mapNotNull null
+            if(right.count{sameSubject(p,it) && scope(p.saved,it)}!=1)return@mapNotNull null
+            p to r
+        }
+        for((p,r) in pairs){
+            left.remove(p)
+            right.remove(r)
+            accept(p,r)
+        }
+    }
+    pair{a,b->a.onDay==b.onDay && a.start==b.start}
+    pair{a,b->a.onDay==b.onDay}
+    pair{a,b->monday(a.onDay)==monday(b.onDay)}
+    pair{_,_->true}
 }

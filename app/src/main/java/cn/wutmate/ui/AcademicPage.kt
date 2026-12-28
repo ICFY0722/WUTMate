@@ -20,6 +20,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import cn.wutmate.R
+import cn.wutmate.notify.canNotify
+import cn.wutmate.notify.openSettings
+import cn.wutmate.notify.appSettings
 import cn.wutmate.domain.*
 import kotlinx.coroutines.*
 
@@ -41,27 +44,60 @@ internal suspend fun Hub.showOfficeImport(){
     ProtectSchool(u,r)
     val sync=u.app.academic
     val s=sync.state.collectAsState().value
+    if(r.id=="changes"){
+        PageList("课表和考试变动",u::back){
+            if(s.changes.isEmpty())item{Sheet{Body("暂无变动。首次同步后，这里会记录学校公布的新安排。")}}
+            for(batch in s.changes){
+                item{Heading(timestamp(batch.at)+" · ${batch.entries.size} 项")}
+                items(batch.entries){entry->
+                    Sheet{
+                        Lead(entry.substringBefore('\n'))
+                        val body=entry.substringAfter('\n',"")
+                        if(body.isNotEmpty())Body(body)
+                    }
+                }
+            }
+            item{LinkButton("查看本机课表"){u.go(1)}}
+        }
+        return
+    }
     val enrolled by sync.passwordEnabled.collectAsState()
     val d=u.d
     val portal=intranetPage.at(d)
     var notifications by rememberSaveable{mutableStateOf(true)}
     var version by remember {mutableIntStateOf(0)}
     val local=remember(version,u.tick){u.app.lanGranted()}
+    val allowed=remember(version,u.tick){u.app.canNotify()}
+    val askAlerts=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){ok->
+        version++
+        if(!ok)u.toast("变动仍可在学校账号中查看")
+    }
+    fun requestAlerts(){
+        if(android.os.Build.VERSION.SDK_INT>=33 && !u.app.canNotify())
+            askAlerts.openSystem(u.app,android.Manifest.permission.POST_NOTIFICATIONS)
+    }
+    var alertAfterLan by rememberSaveable{mutableStateOf(false)}
     val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){ok->
         version++
         if(ok)u.change("已授权本地网络",{Jobs.enqueueDue(u.app,false)}){s->
             val feed=intranetPage.at(s)
             if(feed.enabled)s.feed(feed.copy(lastAttempt=0,failure="")) else s
         }else u.toast("教务登录仍可使用，校内通知可稍后授权")
+        if(alertAfterLan){alertAfterLan=false;requestAlerts()}
     }
     fun grantLan(){
         if(!u.app.lanGranted())permission.openSystem(u.app,"android.permission.ACCESS_LOCAL_NETWORK")
     }
     var awaiting by rememberSaveable{mutableStateOf(false)}
-    LaunchedEffect(portal.enabled,s.linked,s.expired,u.busy){
-        if(awaiting && s.linked && !s.expired && portal.enabled && u.busy.isBlank()){
+    var afterLogin by rememberSaveable{mutableStateOf(false)}
+    LaunchedEffect(portal.enabled,s.linked,s.expired,u.busy,afterLogin){
+        if(afterLogin && s.linked && !s.expired && (!awaiting || portal.enabled) && u.busy.isBlank()){
+            afterLogin=false
+            if(awaiting && !u.app.lanGranted()){
+                alertAfterLan=s.changeAlerts
+                grantLan()
+            }else if(s.changeAlerts)requestAlerts()
             awaiting=false
-            grantLan()
         }
     }
     var tab by rememberSaveable{mutableIntStateOf(0)}
@@ -84,7 +120,8 @@ internal suspend fun Hub.showOfficeImport(){
     fun login(){
         val subscribe=notifications && !portal.enabled
         val extra=if(subscribe)"同时独立开启综合信息网订阅，使用未加密的校方 HTTP 地址，退出教务后仍可收取。请核对重要事项。" else ""
-        u.confirm("登录并开启教务同步","仅在校方页面登录本人本科账号。登录后自动把本学期课表和考试加入本机日程，约每 3 小时同步新增、调课和考试变动，并查询成绩。冲突和手动修改项保留待核对。可随时暂停或在修改记录撤销。教务会话失效时可通过校方统一认证自动恢复。仅在另行开启密码自动登录后，才会加密保存你提供的密码。教务缓存加密留在本机，退出时清除。请遵守学校的账号和数据使用规定。$extra","继续登录"){
+        u.confirm("登录并开启教务同步","仅在校方页面登录本人本科账号。登录后自动把本学期课表和考试加入本机日程，约每 3 小时同步新增、调课和考试变动，并查询成绩。允许通知后会显示变动详情，可在隐私设置隐藏。冲突和手动修改项保留待核对。可随时暂停或在修改记录撤销。教务会话失效时可通过校方统一认证自动恢复。仅在另行开启密码自动登录后，才会加密保存你提供的密码。教务缓存加密留在本机，退出时清除。请遵守学校的账号和数据使用规定。$extra","继续登录"){
+            afterLogin=true
             awaiting=subscribe
             u.open(Dest.SCHOOL_LOGIN,id=if(subscribe)"portal" else "")
         }
@@ -130,6 +167,20 @@ internal suspend fun Hub.showOfficeImport(){
                     }
                     if(s.lastRecovered>0)Note("上次自动恢复  "+timestamp(s.lastRecovered))
                     Note("最近尝试  "+timestamp(s.attempt))
+                }
+                if(s.linked){
+                    Toggle("课表和考试变动通知",s.changeAlerts,"同步发现变动时合并提醒，点开查看时间、地点和座位的变化。"){v->
+                        u.work{sync.changeAlerts(v)}
+                        if(v)requestAlerts()
+                    }
+                    if(s.changeAlerts && !allowed){
+                        Note("系统通知未开启，变动仅保存在应用内。",color=colors.tertiary)
+                        Wrap{
+                            if(android.os.Build.VERSION.SDK_INT>=33)LinkButton("允许通知"){requestAlerts()}
+                            LinkButton("通知设置"){if(!u.app.openSettings(Settings.ACTION_APP_NOTIFICATION_SETTINGS))u.app.appSettings()}
+                        }
+                    }
+                    LinkButton("查看变动记录"){u.open(Dest.ACADEMIC,id="changes")}
                 }
                 if(s.mayEnroll() || enrolled){
                     Toggle("密码自动登录",enrolled,if(enrolled)"已在本机加密保存。验证失败后暂停，不会反复提交。" else "统一认证也失效时，用本人学号和密码登录一次。"){
