@@ -29,7 +29,8 @@ internal fun schoolAddress(url:String,home:Boolean=false):Boolean=runCatching {
     val changeAlerts:Boolean=true,val changes:List<OfficeChanges> = emptyList(),
     val gradeAlerts:Boolean=true,val gradeHistory:List<GradeUpdate> = emptyList(),
     val retainedGrades:List<SchoolGrade> = emptyList(),
-    val calendarMonday:Long=0,val skippedLessons:List<String> = emptyList(),val timetableRevision:Int=0
+    val calendarMonday:Long=0,val skippedLessons:List<String> = emptyList(),val timetableRevision:Int=0,
+    val calendarWriteFailed:Boolean=false
 ) {
     @kotlinx.serialization.Transient internal val gradeReport=GradeReport(grades)
     val linked get()=owner.isNotEmpty()
@@ -246,7 +247,7 @@ internal suspend fun AcademicSnapshot.readOffice(slots:List<Period>,at:Long,call
     if(linked && owner!=key)throw OtherStudent()
     val prior=if(sessionTerm==term)this else copy(lessons=emptyList(),exams=emptyList(),
         unscheduled=emptyList(),lessonTime=0,examTime=0,links=emptyList(),codes=emptyMap(),partialLessons=false,calendarMonday=0,skippedLessons=emptyList(),
-        calendarAt=0,calendarSummary="",reviewLocal=emptyList(),protectedSources=emptyList())
+        calendarAt=0,calendarWriteFailed=false,calendarSummary="",reviewLocal=emptyList(),protectedSources=emptyList())
     val identifiers=prior.codes.toMutableMap()
     var next=prior.copy(owner=key,term=sessionTerm,expired=false,attempt=at,issue="")
     val failed=mutableListOf<String>()

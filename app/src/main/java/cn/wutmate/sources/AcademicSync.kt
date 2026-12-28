@@ -187,10 +187,15 @@ class AcademicSync(private val app:MateApp) {
     fun catchUp(arrival:Boolean=false){
         val s=current.value
         if(!s.periodicAllowed())return
-        val delay=s.nextCheckDelay(now(),arrival)
-        if(delay>0 && (!arrival || delay>5*MINUTE))return
-        val work=OneTimeWorkRequestBuilder<AcademicWorker>().setInitialDelay(delay+3000L,TimeUnit.MILLISECONDS).build()
-        WorkManager.getInstance(app).enqueueUniqueWork(initial,ExistingWorkPolicy.KEEP,work)
+        app.scope.launch{
+            val data=runCatching{app.store.load()}.getOrNull()
+            val gap=data!=null && s.needsCalendarRepair(data)
+            val delay=s.nextCheckDelay(now(),arrival,gap)
+            if(delay>0 && (!arrival && !gap || delay>5*MINUTE))return@launch
+            if(current.value!==s)return@launch
+            val work=OneTimeWorkRequestBuilder<AcademicWorker>().setInitialDelay(delay+3000L,TimeUnit.MILLISECONDS).build()
+            WorkManager.getInstance(app).enqueueUniqueWork(initial,ExistingWorkPolicy.KEEP,work)
+        }
     }
     private fun schedule(value:AcademicSnapshot) {
         val wm=WorkManager.getInstance(app)
@@ -213,8 +218,8 @@ class AcademicSync(private val app:MateApp) {
             loaded=false
             ensureLoaded()
             val saved=current.value
-            if(saved.linked && saved.auto && saved.timetableRevision<1)
-                persist(saved.copy(lastCalendarCheck=0,timetableRevision=1))
+            if(saved.linked && saved.auto && saved.timetableRevision<2)
+                persist(saved.copy(lastCalendarCheck=0,timetableRevision=2))
             schedule(current.value)
             catchUp()
         }
@@ -275,9 +280,12 @@ class AcademicSync(private val app:MateApp) {
             val at=now()
             val cm=app.getSystemService(ConnectivityManager::class.java)
             val route=cm.activeNetwork?.let(cm::getNetworkCapabilities)
-            if(background && (!old.auto || old.lastCalendarCheck>0 && at-old.lastCalendarCheck in 0 until
-                (if(route?.campusTransport()==true && (old.partialLessons || old.lessonTime!=old.lastCalendarCheck || old.examTime!=old.lastCalendarCheck))5*MINUTE else 30*MINUTE)))
-                return@withLock "暂未到同步时间"
+            if(background){
+                if(!old.auto)return@withLock "暂未到同步时间"
+                val delay=old.nextCheckDelay(at,route?.campusTransport()==true,old.needsCalendarRepair(app.store.load()))
+                if(delay>0 && old.lastCalendarCheck>0 && at-old.lastCalendarCheck in 0 until 30*MINUTE)
+                    return@withLock "暂未到同步时间"
+            }
             if(route?.usableForSchool()!=true)
                 return@withLock "请先连接可用网络，必要时连接校园网"
             val slots=app.store.load().term.slots
@@ -328,11 +336,11 @@ class AcademicSync(private val app:MateApp) {
                 else old.copy(expired=old.expired || login,attempt=at,issue="暂时未能核对教务账号，请检查校园网和登录状态")
             }
             currentCoroutineContext().ensureActive()
-            val checked=fresh.copy(timetableRevision=1,auto=fresh.auto || login && verified,lastCalendarCheck=at)
+            val checked=fresh.copy(timetableRevision=2,auto=fresh.auto || login && verified,lastCalendarCheck=at)
             val merged=if(verified && checked.canWriteCalendar(oneTap)){
                 try{commitCalendar(old,checked,slots,oneTap)}
                 catch(e:CancellationException){throw e}
-                catch(_:Exception){checked.copy(issue=listOf(checked.issue,"教务已查询，日程未写入，请核对作息和剩余空间后刷新").filter{it.isNotEmpty()}.joinToString("\n"))}
+                catch(_:Exception){checked.copy(calendarWriteFailed=true,issue=listOf(checked.issue,"教务已查询，日程未写入，请核对作息和剩余空间后刷新").filter{it.isNotEmpty()}.joinToString("\n"))}
             }else checked
             val next=if(verified)publishCalendar(old,merged) else merged.also(::persist)
             if(verified && (claimed || login && continued && old.issue==CHALLENGE)){

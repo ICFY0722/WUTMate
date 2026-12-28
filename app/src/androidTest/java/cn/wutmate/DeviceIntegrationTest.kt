@@ -146,6 +146,33 @@ class DeviceIntegrationTest {
         runPage("location.href='$OFFICE_HOME'",SignInResult.CHALLENGE_REQUIRED,"<input id='captcha'>")
     }
 
+    @Test fun automaticAuditRepairsMissingMeetingsInStorageOnlyOnce()=runBlocking<Unit>{
+        isolated()
+        val saved=app.store.load()
+        val sync=cn.wutmate.sources.AcademicSync(app)
+        val a=Course(id="jw_audit_course",name="模拟课次",onDay=today()+2)
+        val b=Course(id="jw_audit_exam",name="模拟考试",onDay=today()+8,exam=true)
+        try{
+            app.store.update{Data()}
+            val slots=Data().term.slots
+            val first=AcademicSnapshot(owner="fixture",term="test",auto=true,attempt=10,lessonTime=10,
+                examTime=10,lessons=listOf(a),exams=listOf(b))
+            val before=sync.commitCalendar(AcademicSnapshot(),first,slots,false)
+            app.store.update{it.copy(courses=emptyList())}
+            assertTrue(before.needsCalendarRepair(app.store.load()))
+            val next=before.copy(attempt=20,lessonTime=20,examTime=20)
+            val fixed=sync.commitCalendar(before,next,slots,false)
+            assertTrue("自动补齐 1 个课次、1 场考试" in fixed.calendarSummary)
+            sync.commitCalendar(fixed,fixed,slots,false)
+            val result=app.store.load()
+            assertEquals(setOf(a,b),result.courses.toSet())
+            assertEquals(2,result.revisions.size)
+            app.store.update{it.revise("删除",listOf(b),emptyList())}
+            sync.commitCalendar(fixed,fixed,slots,false)
+            assertEquals(listOf(a),app.store.load().courses)
+        }finally{app.store.update{saved}}
+    }
+
     @Test fun schoolLoginAndBackgroundMergeShareThePersistentCalendar()=runBlocking<Unit>{
         isolated()
         val saved=app.store.load()

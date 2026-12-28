@@ -4,7 +4,7 @@ import kotlinx.serialization.Serializable
 
 // Kept only with the encrypted account cache. The source id describes a version
 // of a meeting, whereas the local id must survive changes for reminders and tasks.
-@Serializable data class OfficeLink(val source:String,val saved:Course,val code:String="")
+@Serializable data class OfficeLink(val source:String,val saved:Course,val code:String="",val removed:Boolean=false)
 internal class CalendarMerge(val state:AcademicSnapshot,val data:Data,val message:String)
 private class Proposal(val remote:Course,val previous:OfficeLink?,val code:String,id:String=previous?.saved?.id?:remote.id){
     val local=remote.copy(id=id)
@@ -13,12 +13,42 @@ private class Proposal(val remote:Course,val previous:OfficeLink?,val code:Strin
 private fun Course.equivalent(other:Course)=exam==other.exam && name==other.name &&
     start==other.start && end==other.end && (place==other.place || place.isBlank() || other.place.isBlank())
 
-internal fun AcademicSnapshot.nextCheckDelay(at:Long,arrival:Boolean=false):Long{
+// Revisions are newest first. A lost row alone is not evidence of an intentional removal.
+private fun Data.removedOfficeIds():Set<String>{
+    val seen=hashSetOf<String>()
+    val removed=hashSetOf<String>()
+    for(r in revisions){
+        val kept=if(r.undone)r.before else r.after
+        val gone=if(r.undone)r.after else r.before
+        for(c in kept)seen.add(c.id)
+        for(c in gone)if(seen.add(c.id))removed+=c.id
+    }
+    return removed
+}
+
+// A cached gap can advance the next online check. Never use the cache to write a row.
+internal fun AcademicSnapshot.needsCalendarRepair(d:Data):Boolean{
+    if(!canWriteCalendar())return false
+    val local=d.courses.mapTo(hashSetOf()){it.id}
+    val removed=d.removedOfficeIds()
+    val sources=links.associateBy{it.source}
+    val excluded=protectedSources.toHashSet()
+    val byDay=mutableMapOf<Long,List<Course>>()
+    fun absent(c:Course):Boolean{
+        val link=sources[c.id]
+        val key=link?.saved?.id?:c.id
+        if(key in local || link?.removed==true || key in removed || c.id in excluded)return false
+        return byDay.getOrPut(c.onDay){d.classes(c.onDay)}.none{c.equivalent(it)}
+    }
+    return lessonTime==attempt && lessons.any(::absent) || examTime==attempt && exams.any(::absent)
+}
+
+internal fun AcademicSnapshot.nextCheckDelay(at:Long,arrival:Boolean=false,localGap:Boolean=false):Long{
     val elapsed=at-lastCalendarCheck
     if(lastCalendarCheck==0L || elapsed<0)return 0L
-    val incomplete=partialLessons || lessonTime!=lastCalendarCheck || examTime!=lastCalendarCheck
+    val incomplete=partialLessons || calendarWriteFailed || lessonTime!=lastCalendarCheck || examTime!=lastCalendarCheck
     val interval=when{
-        incomplete && arrival->5*MINUTE
+        localGap || incomplete && arrival->5*MINUTE
         incomplete->30*MINUTE
         else->3*60*MINUTE
     }
@@ -43,11 +73,31 @@ internal fun AcademicSnapshot.mergeCalendar(old:AcademicSnapshot,d:Data,explicit
                 links.values.none{it.source==c.id})links[c.id]=OfficeLink(c.id,c,old.codes[c.id].orEmpty())
         }
     }
+    val removed=d.removedOfficeIds()
+    // Retain deliberate removals in the encrypted mapping beyond the 200-revision window.
+    for((id,link) in links.toMap()){
+        if(id in removed && id !in current)links[id]=link.copy(removed=true)
+        else if(link.removed && current[id]==link.saved)links[id]=link.copy(removed=false)
+    }
+    val known=if(sameTerm)(old.lessons+old.exams).mapTo(hashSetOf()){it.id} else emptySet()
+    val repairs=mutableSetOf<String>()
     val proposals=mutableListOf<Proposal>()
     val unresolved=linkedSetOf<String>()
     var held=0
     val ignored=mutableSetOf<String>()
     val missing=mutableSetOf<String>()
+    val localDays=mutableMapOf<Long,List<Course>>()
+    fun present(c:Course)=localDays.getOrPut(c.onDay){d.classes(c.onDay)}.any{c.equivalent(it)}
+    fun restore(c:Course,p:OfficeLink){
+        val id=p.saved.id
+        if(!explicit && (p.removed || id in removed)){
+            ignored+=c.id
+            return
+        }
+        if(present(c))return
+        proposals+=Proposal(c,null,codes[c.id].orEmpty().ifBlank{p.code},id)
+        repairs+=c.id
+    }
     fun module(exam:Boolean,rows:List<Course>,fresh:Boolean){
         if(!fresh)return
         val previous=links.values.filter{it.saved.exam==exam}
@@ -59,7 +109,7 @@ internal fun AcademicSnapshot.mergeCalendar(old:AcademicSnapshot,d:Data,explicit
             val prev=oldBySource[c.id]
             if(prev!=null){
                 if(current[prev.saved.id]!=prev.saved){
-                    if(explicit && current[prev.saved.id]==null)proposals+=Proposal(c,null,codes[c.id].orEmpty(),prev.saved.id)
+                    if(current[prev.saved.id]==null)restore(c,prev)
                     else ignored+=c.id
                 }
             }else if(current[c.id]==c && c.id.startsWith("jw_") && c.id !in links){
@@ -70,6 +120,7 @@ internal fun AcademicSnapshot.mergeCalendar(old:AcademicSnapshot,d:Data,explicit
         pairChanges(left,right){p,r->
             val code=codes[r.id].orEmpty().ifBlank{p.code}
             when {
+                current[p.saved.id]==null && (exam || !partialLessons)->restore(r,p)
                 current[p.saved.id]==p.saved && (exam || !partialLessons)->proposals+=Proposal(r,p,code)
                 current[p.saved.id]==r.copy(id=p.saved.id)->links[p.saved.id]=OfficeLink(r.id,current.getValue(p.saved.id),code)
                 else->{ignored+=r.id;unresolved+=p.saved.id}
@@ -79,8 +130,12 @@ internal fun AcademicSnapshot.mergeCalendar(old:AcademicSnapshot,d:Data,explicit
             if(left.any{sameSubject(it,c)} || c.id in current || c.id in links){
                 held++
                 ignored+=c.id
-            }else if(d.classes(c.onDay).none{c.equivalent(it)}){
+            }else if(!explicit && c.id in removed){
+                links[c.id]=OfficeLink(c.id,c,codes[c.id].orEmpty(),removed=true)
+                ignored+=c.id
+            }else if(!present(c)){
                 proposals+=Proposal(c,null,codes[c.id].orEmpty())
+                if(c.id in known)repairs+=c.id
             }
         }
         // A missing row is never authority to delete a local event.
@@ -92,19 +147,42 @@ internal fun AcademicSnapshot.mergeCalendar(old:AcademicSnapshot,d:Data,explicit
     // Both school events matter even if their times overlap. Keep manual edits protected.
     val safe=proposals.filter{p->
         val c=p.local
-        val blocked=d.conflicts(c).any{links[it.course.id]?.saved!=it.course}
+        // A distinct new school meeting can coexist with a personal event. Never
+        // overwrite a manual change, or move an existing row into a personal conflict.
+        val blocked=d.conflicts(c).any{event->
+            val other=event.course
+            links[other.id]?.saved!=other && (p.previous!=null || other.exam==c.exam && other.name==c.name)
+        }
         if(blocked){held++;p.previous?.let{unresolved+=it.saved.id;ignored+=p.remote.id}}
         !blocked
     }
     val before=safe.mapNotNull{it.previous?.saved}
     val after=safe.map{it.local}
     require(d.courses.size+after.size-before.size<=4000){"课表记录过多，请先整理旧课次"}
-    val count=safe.count{it.previous==null && !it.local.exam}
-    val examsAdded=safe.count{it.previous==null && it.local.exam}
-    val label="新增 $count 个课次、$examsAdded 场考试，更新 ${before.size} 项"
+    val restored=safe.filter{it.remote.id in repairs}
+    val added=safe.filter{it.previous==null && it.remote.id !in repairs}
+    val label=buildList{
+        if(restored.isNotEmpty())add("自动补齐 ${restored.count{!it.local.exam}} 个课次、${restored.count{it.local.exam}} 场考试")
+        if(added.isNotEmpty())add("新增 ${added.count{!it.local.exam}} 个课次、${added.count{it.local.exam}} 场考试")
+        if(before.isNotEmpty())add("更新 ${before.size} 项")
+    }.joinToString("，")
     val updated=if(safe.isEmpty())d else d.revise("本科教务 · $label",before,after)
     for(p in safe)links[p.local.id]=p.link
     val clashes=after.count{updated.conflicts(it).isNotEmpty()}
+    // Recount actual occurrences after merging, including matching hand-entered or
+    // recurring rows. Do not treat a link by itself as proof of a local event.
+    val written=updated.courses.associateBy{it.id}
+    val bySource=links.values.associateBy{it.source}
+    val finalDays=mutableMapOf<Long,List<Course>>()
+    fun accounted(c:Course):Boolean{
+        val link=bySource[c.id]
+        if(link!=null && written[link.saved.id]==c.copy(id=link.saved.id))return true
+        return finalDays.getOrPut(c.onDay){updated.classes(c.onDay)}.any{c.equivalent(it)}
+    }
+    val audit=buildList{
+        if(lessonTime==attempt)add("课次 ${lessons.count(::accounted)}/${lessons.size}"+if(partialLessons)"（部分数据）" else "")
+        if(examTime==attempt)add("考试 ${exams.count(::accounted)}/${exams.size}")
+    }.joinToString(" · ")
     val summary=buildList{
         add(if(safe.isEmpty())"本次没有新增或变更" else label)
         if(clashes>0)add("$clashes 项时间重叠，已保留教务安排")
@@ -113,13 +191,21 @@ internal fun AcademicSnapshot.mergeCalendar(old:AcademicSnapshot,d:Data,explicit
         if(missing.isNotEmpty())add("${missing.size} 项校方未再返回，原日程已保留")
         if(examTime==attempt && unscheduled.isNotEmpty())add("${unscheduled.size} 项考试时间待核对")
     }.joinToString("，")
+    val receipt="本机匹配教务  $audit\n$summary"
     val keepReviews=if(!sameTerm)emptyList() else old.reviewLocal.filter{key->
         val c=current[key]?:return@filter false
         (if(c.exam)examTime else lessonTime)!=attempt
     }
-    val snapshot=copy(links=links.values.toList(),calendarAt=attempt,calendarSummary=summary,
+    if(sameTerm){
+        val stale=buildSet{
+            if(lessonTime!=attempt)addAll(old.lessons.map{it.id})
+            if(examTime!=attempt)addAll(old.exams.map{it.id})
+        }
+        ignored+=old.protectedSources.filter{it in stale}
+    }
+    val snapshot=copy(links=links.values.toList(),calendarAt=attempt,calendarSummary=receipt,calendarWriteFailed=false,
         reviewLocal=(keepReviews+missing+unresolved).distinct(),protectedSources=ignored.toList())
-    return CalendarMerge(snapshot,updated,summary)
+    return CalendarMerge(snapshot,updated,receipt)
 }
 
 internal fun AcademicSnapshot.sameSubject(a:OfficeLink,b:Course):Boolean{

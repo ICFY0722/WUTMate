@@ -27,6 +27,88 @@ class AcademicCalendarTest {
         assertEquals(0L,partial.nextCheckDelay(at+6*MINUTE,true))
     }
 
+    @Test fun reconcileMissingRowsDespiteLinksWithoutReplayingSchoolAlerts(){
+        val v=initial()
+        val lost=v.data.copy(courses=emptyList())
+        assertTrue(v.state.needsCalendarRepair(lost))
+        val repaired=v.state.mergeCalendar(v.state,lost)
+        assertEquals(listOf(a,b),repaired.data.courses)
+        assertTrue("自动补齐 1 个课次、1 场考试" in repaired.message)
+        assertTrue("课次 1/1 · 考试 1/1" in repaired.message)
+        assertTrue(repaired.state.recordChanges(v.state,repaired.data).changes.isEmpty())
+        assertFalse(repaired.state.needsCalendarRepair(repaired.data))
+        assertSame(repaired.data,repaired.state.mergeCalendar(repaired.state,repaired.data).data)
+        assertEquals(2,repaired.data.revisions.size)
+        val undo=repaired.data.undo(repaired.data.revisions.first())
+        assertSame(undo,repaired.state.mergeCalendar(repaired.state,undo).data)
+    }
+
+    @Test fun gapsAfterMoveReuseLocalIdentityAndLatestOfficialSeat(){
+        val v=initial()
+        val movedOnce=v.state.next().mergeCalendar(v.state,v.data)
+        val empty=movedOnce.data.copy(courses=emptyList(),revisions=emptyList())
+        val retry=movedOnce.state.copy(attempt=30,lessonTime=30,examTime=30,
+            exams=listOf(seat.copy(id="jw_latest",memo="座位 22")))
+        val restored=retry.mergeCalendar(movedOnce.state,empty)
+        assertEquals(setOf(a.id,b.id),restored.data.courses.map{it.id}.toSet())
+        assertEquals("座位 22",restored.data.courses.single{it.exam}.memo)
+        assertEquals("北楼",restored.data.courses.single{!it.exam}.place)
+        assertTrue("自动补齐 1 个课次、1 场考试" in restored.message)
+        assertSame(restored.data,restored.state.mergeCalendar(restored.state,restored.data).data)
+    }
+
+    @Test fun removalSurvivesHistoryPruningWhileUnrelatedLostExamReturns(){
+        val v=initial()
+        val d=v.data.revise("删除",listOf(a),emptyList()).copy(courses=emptyList())
+        val repaired=v.state.mergeCalendar(v.state,d)
+        assertEquals(listOf(b),repaired.data.courses)
+        assertTrue("课次 0/1 · 考试 1/1" in repaired.message)
+        val pruned=repaired.data.copy(revisions=emptyList())
+        val reopened=Json.decodeFromString(AcademicSnapshot.serializer(),Json.encodeToString(AcademicSnapshot.serializer(),repaired.state))
+        assertSame(pruned,reopened.mergeCalendar(reopened,pruned).data)
+        assertFalse(reopened.needsCalendarRepair(pruned))
+        assertEquals(2,reopened.mergeCalendar(reopened,pruned,explicit=true).data.courses.size)
+    }
+
+    @Test fun staleModuleCannotRefillFromCacheAndPartialSuccessIsCountedSeparately(){
+        val v=initial()
+        val empty=v.data.copy(courses=emptyList())
+        val next=v.state.copy(attempt=20,examTime=20)
+        val repair=next.mergeCalendar(v.state,empty)
+        assertEquals(listOf(b),repair.data.courses)
+        assertTrue("考试 1/1" in repair.message)
+        assertFalse("课次 1/1" in repair.message)
+        assertFalse(repair.state.needsCalendarRepair(repair.data))
+        assertEquals(2,repair.state.copy(lessonTime=20).mergeCalendar(repair.state,repair.data).data.courses.size)
+    }
+
+    @Test fun matchingTimetableFromFileCountsOnceAndPersonalPlansCanCoexist(){
+        val v=initial()
+        val own=a.copy(id="file",onDay=0,weekday=1,weeks=listOf(1))
+        val note=b.copy(id="mine",exam=false,name="还书")
+        val d=Data(term=Term(monday=day),courses=listOf(own,note))
+        val result=v.state.mergeCalendar(v.state,d)
+        assertEquals(listOf(own,note,b),result.data.courses)
+        assertTrue("课次 1/1 · 考试 1/1" in result.message)
+        assertTrue("时间重叠" in result.message)
+        assertFalse(result.state.needsCalendarRepair(result.data))
+        assertSame(result.data,result.state.mergeCalendar(result.state,result.data).data)
+    }
+
+    @Test fun neverImportedRecordAndNewCourseAreDistinguished(){
+        val extra=a.copy(id="jw_2",onDay=day+7)
+        val d=Data(courses=listOf(a))
+        val result=first.copy(lessons=listOf(a,extra)).mergeCalendar(first,d)
+        assertEquals(3,result.data.courses.size)
+        assertTrue("自动补齐 0 个课次、1 场考试" in result.message)
+        assertTrue("新增 1 个课次、0 场考试" in result.message)
+        val saved=result.state.copy(lastCalendarCheck=10)
+        assertEquals(5*MINUTE,saved.nextCheckDelay(10,localGap=true))
+        assertEquals(0L,saved.nextCheckDelay(10+6*MINUTE,localGap=true))
+        assertFalse(saved.copy(auto=false).needsCalendarRepair(Data()))
+        assertFalse(saved.copy(expired=true).needsCalendarRepair(Data()))
+    }
+
     @Test fun loginAndRestartAreIdempotent(){
         val v=initial()
         assertEquals(listOf(a,b),v.data.courses)

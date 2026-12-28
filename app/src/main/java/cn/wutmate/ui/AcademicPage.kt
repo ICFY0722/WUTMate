@@ -155,7 +155,7 @@ internal suspend fun Hub.showOfficeImport(){
     fun login(){
         val subscribe=notifications && !portal.enabled
         val extra=if(subscribe)"同时独立开启综合信息网订阅，使用未加密的校方 HTTP 地址，退出教务后仍可收取。请核对重要事项。" else ""
-        u.confirm("登录并开启教务同步","仅在校方页面登录本人本科账号。登录后自动把本学期课表和考试加入本机日程，约每 3 小时同步新增、调课和考试变动，并查询成绩。允许通知后会显示变动详情、新出分的课程和成绩，可在隐私设置隐藏。冲突和手动修改项保留待核对。可随时暂停或在修改记录撤销。教务会话失效时可通过校方统一认证自动恢复。仅在另行开启密码自动登录后，才会加密保存你提供的密码。教务缓存加密留在本机，退出时清除。请遵守学校的账号和数据使用规定。$extra","继续登录"){
+        u.confirm("登录并开启教务同步","仅在校方页面登录本人本科账号。登录后自动把本学期课表和考试加入本机日程，约每 3 小时同步新增、调课和考试变动，并查询成绩。允许通知后会显示变动详情、新出分的课程和成绩，可在隐私设置隐藏。自动补齐遗漏，时间重叠的不同日程可并存。手动修改、删除和撤销会保留。可随时暂停或在修改记录撤销。教务会话失效时可通过校方统一认证自动恢复。仅在另行开启密码自动登录后，才会加密保存你提供的密码。教务缓存加密留在本机，退出时清除。请遵守学校的账号和数据使用规定。$extra","继续登录"){
             afterLogin=true
             awaiting=subscribe
             u.open(Dest.SCHOOL_LOGIN,id=if(subscribe)"portal" else "")
@@ -189,7 +189,7 @@ internal suspend fun Hub.showOfficeImport(){
                     }else Action(if(s.expired)"重新登录" else "登录学校账号",R.drawable.ic_shield_check,Modifier.fillMaxWidth()){login()}
                 }else{
                     Lead(s.term+" 学期")
-                    Toggle("自动同步教务",s.auto,"自动导入课表和考试，约每 3 小时检查变动。系统省电时可能延后。"){v->
+                    Toggle("自动同步教务",s.auto,"约每 3 小时逐项核对，自动补齐漏导的课程和考试。保留手动修改、删除和撤销。系统省电时可能延后。"){v->
                         u.work{sync.automatic(v)}
                     }
                     if(s.calendarAt>0){
