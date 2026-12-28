@@ -197,6 +197,13 @@ internal suspend fun Hub.showOfficeImport(){
                     Toggle("自动同步教务",s.auto,"约每 3 小时逐项核对，自动补齐漏导的课程和考试。保留手动修改、删除和撤销。系统省电时可能延后。"){v->
                         u.work{sync.automatic(v)}
                     }
+                    if(s.periodicAllowed() && s.hasCalendarBacklog()){
+                        Note(when{
+                            s.waitingForNetwork->"等待联网，连接校园网后会自动补查"
+                            s.retryAllowed()->"有未完成的导入，正在等待自动重试。连接校园网时会提前检查。"
+                            else->"仍有未完成项，连接校园网或下次同步时继续核对"
+                        },color=colors.tertiary)
+                    }
                     if(s.calendarAt>0){
                         Note("课表和考试  "+timestamp(s.calendarAt))
                         Body(s.calendarSummary)

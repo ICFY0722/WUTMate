@@ -31,6 +31,7 @@ internal fun schoolAddress(url:String,home:Boolean=false):Boolean=runCatching {
     val retainedGrades:List<SchoolGrade> = emptyList(),
     val calendarMonday:Long=0,val skippedLessons:List<String> = emptyList(),val timetableRevision:Int=0,
     val calendarWriteFailed:Boolean=false,
+    val waitingForNetwork:Boolean=false,val retryRound:Int=0,val retryRows:List<String> = emptyList(),
     val importIssueKeys:Map<String,List<String>> = emptyMap(),
     @kotlinx.serialization.Transient val queryFailures:Map<String,String> = emptyMap(),
     @kotlinx.serialization.Transient val repairedRows:List<String> = emptyList(),
@@ -268,7 +269,7 @@ internal suspend fun AcademicSnapshot.readOffice(slots:List<Period>,at:Long,call
     if(linked && owner!=key)throw OtherStudent()
     val prior=if(sessionTerm==term)this else copy(lessons=emptyList(),exams=emptyList(),
         unscheduled=emptyList(),lessonTime=0,examTime=0,links=emptyList(),codes=emptyMap(),partialLessons=false,calendarMonday=0,skippedLessons=emptyList(),
-        calendarAt=0,calendarWriteFailed=false,calendarSummary="",reviewLocal=emptyList(),protectedSources=emptyList())
+        calendarAt=0,calendarWriteFailed=false,retryRows=emptyList(),retryRound=0,calendarSummary="",reviewLocal=emptyList(),protectedSources=emptyList())
     val identifiers=prior.codes.toMutableMap()
     val failures=mutableMapOf<String,String>()
     var next=prior.copy(owner=key,term=sessionTerm,expired=false,attempt=at,issue="",

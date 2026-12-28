@@ -61,6 +61,7 @@ internal fun AcademicSnapshot.recordChanges(old:AcademicSnapshot,d:Data):Academi
     if(!linked || expired || owner!=old.owner || term!=old.term || attempt<=0L)return this
     val entries=mutableListOf<String>()
     val local=d.courses.associateBy{it.id}
+    val recovered=if(calendarAt==attempt && !calendarWriteFailed)repairedRows.toHashSet() else emptySet()
     val applied=links.filter{it.saved==local[it.saved.id]}.mapTo(hashSetOf()){it.source}
     fun status(c:Course)=if(c.id in applied || local[c.id]==c)"" else "\n待核对 · 未自动写入"
     fun diff(before:List<Course>,after:List<Course>,incomplete:Boolean=false){
@@ -70,6 +71,7 @@ internal fun AcademicSnapshot.recordChanges(old:AcademicSnapshot,d:Data):Academi
         val right=current.values.filter{it.id !in was}.toMutableList()
         pairChanges(left,right){p,r->entries+=r.delta(p.saved)+status(r)}
         for(c in right){
+            if(recovered.isNotEmpty() && "已补齐"+c.importDescription() in recovered)continue
             val action=when{
                 left.any{sameSubject(it,c)}->"待核对"
                 c.exam && c.name in old.unscheduled->"已排定"

@@ -402,6 +402,38 @@ class DeviceIntegrationTest {
         assertFalse(vault.contains(GRANT_KEY))
         assertFalse(sync.state.value.linked)
     }
+    @Test fun offlineSchoolRetryIsUniquePersistentAndCancellable()=runBlocking<Unit>{
+        isolated()
+        val wm=WorkManager.getInstance(app)
+        val sync=app.academic
+        val key=cn.wutmate.sources.AcademicSync.STORE_KEY
+        val vault=cn.wutmate.data.Vault(app)
+        check(!vault.contains(key))
+        fun pending()=wm.getWorkInfosForUniqueWork(cn.wutmate.sources.AcademicSync.RETRY)
+            .get(4,TimeUnit.SECONDS).filter{!it.state.isFinished}
+        try{
+            val at=now()
+            val saved=AcademicSnapshot(owner="fixture",auto=true,term="test",attempt=at,lastCalendarCheck=at,
+                lessonTime=at,examTime=at,timetableRevision=4)
+            vault.set(key,kotlinx.serialization.json.Json.encodeToString(AcademicSnapshot.serializer(),saved))
+            sync.start()
+            assertFalse(sync.state.value.hasCalendarBacklog())
+            sync.refresh()
+            assertTrue(sync.state.value.waitingForNetwork)
+            awaitCondition{pending().size==1}
+            val job=pending().single()
+            assertEquals(WorkInfo.State.ENQUEUED,job.state)
+            assertEquals(androidx.work.NetworkType.CONNECTED,job.constraints.requiredNetworkType)
+            sync.start()
+            sync.refresh()
+            assertTrue(sync.state.value.waitingForNetwork)
+            assertEquals(job.id,pending().single().id)
+            sync.automatic(false)
+            awaitCondition{pending().isEmpty()}
+            assertFalse(sync.state.value.retryAllowed())
+        }finally{sync.clear()}
+    }
+
     @Test fun shortReconnectCoalescesAndPauseCancelsThePendingCampusRead()=runBlocking<Unit> {
         isolated()
         val old=app.store.load()

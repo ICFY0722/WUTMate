@@ -30,6 +30,13 @@ class CampusArrivalTest {
         check(old.feeds.none{it.enabled} && !old.iwut.enabled && !old.capture.listener && !old.ai.autoAnalyze)
         check(cm.activeNetwork==null && app.lanGranted())
         fun pending()=wm.getWorkInfosForUniqueWork(Jobs.ARRIVAL).get().filter{!it.state.isFinished}
+        val academic=app.academic
+        val vault=cn.wutmate.data.Vault(app)
+        val key=cn.wutmate.sources.AcademicSync.STORE_KEY
+        check(!vault.contains(key))
+        fun office(name:String)=wm.getWorkInfosForUniqueWork(name).get().filter{!it.state.isFinished}
+        val arrival=cn.wutmate.sources.AcademicSync.CATCH_UP
+        val retry=cn.wutmate.sources.AcademicSync.RETRY
         fun wifi(value:String) {
             ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand("svc wifi $value")).use{it.readBytes()}
         }
@@ -44,17 +51,28 @@ class CampusArrivalTest {
             val d=Data().subscribe(listOf(intranetPage),true)
             val f=intranetPage.at(d).copy(lastAttempt=now(),failure="等待校园网")
             app.store.update{d.feed(f)}
+            val stamp=now()
+            val prior=AcademicSnapshot(owner="fixture",auto=true,term="test",attempt=stamp,lastCalendarCheck=stamp,
+                lessonTime=stamp,examTime=0,timetableRevision=4)
+            vault.set(key,kotlinx.serialization.json.Json.encodeToString(AcademicSnapshot.serializer(),prior))
+            academic.start()
+            until{office(retry).size==1}
             delay(1500)
+            assertTrue(office(arrival).isEmpty())
             assertTrue(pending().isEmpty())
             wifi("enable")
             until{cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)==true}
-            until{pending().size==1}
+            until{pending().size==1 && office(arrival).size==1}
+            assertEquals(stamp,academic.state.value.attempt)
+            assertTrue(office(arrival).single().initialDelayMillis>MINUTE)
+            academic.automatic(false)
+            until{office(arrival).isEmpty() && office(retry).isEmpty()}
             assertEquals(f,intranetPage.at(app.store.load()))
             app.store.update{it.subscribe(listOf(intranetPage),false)}
             until{pending().isEmpty()}
             assertTrue(app.store.load().messages.isEmpty())
         } finally {
-            try {app.store.update{old}} finally {wifi("disable")}
+            try {academic.clear();app.store.update{old}} finally {wifi("disable")}
         }
     }
 }

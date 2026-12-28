@@ -6,6 +6,9 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.webkit.CookieManager
 import android.webkit.WebStorage
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.NetworkType
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
@@ -165,7 +168,7 @@ class AcademicSync(private val app:MateApp) {
     val state=current.asStateFlow()
     private var loaded=false
     private val task="personal-office-v1"
-    private val initial="personal-office-catchup"
+    private val initial=CATCH_UP
     private var observer:ConnectivityManager.NetworkCallback?=null
     private fun observeRoute(enabled:Boolean){
         val cm=app.getSystemService(ConnectivityManager::class.java)
@@ -197,8 +200,28 @@ class AcademicSync(private val app:MateApp) {
             WorkManager.getInstance(app).enqueueUniqueWork(initial,ExistingWorkPolicy.KEEP,work)
         }
     }
-    private fun schedule(value:AcademicSnapshot) {
+    // Independent of the default-route observer: WorkManager can resume a
+    // network-constrained retry even after Android reclaims this process.
+    private fun scheduleRetry(s:AcademicSnapshot,fromRetry:Boolean=false){
         val wm=WorkManager.getInstance(app)
+        if(!s.retryAllowed()){
+            if(!fromRetry)wm.cancelUniqueWork(RETRY)
+            return
+        }
+        if(fromRetry)return // The running worker owns its next backoff.
+        val wait=s.nextCheckDelay(now(),arrival=true)
+        val work=OneTimeWorkRequestBuilder<AcademicWorker>()
+            .addTag(RETRY)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setInitialDelay(wait+3000L,TimeUnit.MILLISECONDS)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,10,TimeUnit.MINUTES)
+            .build()
+        wm.enqueueUniqueWork(RETRY,ExistingWorkPolicy.KEEP,work)
+    }
+
+    private fun schedule(value:AcademicSnapshot,fromRetry:Boolean=false) {
+        val wm=WorkManager.getInstance(app)
+        scheduleRetry(value,fromRetry)
         observeRoute(value.periodicAllowed())
         if(!value.periodicAllowed()){wm.cancelUniqueWork(task);wm.cancelUniqueWork(initial);return}
         val repeat=PeriodicWorkRequestBuilder<AcademicWorker>(3,TimeUnit.HOURS)
@@ -218,8 +241,8 @@ class AcademicSync(private val app:MateApp) {
             loaded=false
             ensureLoaded()
             val saved=current.value
-            if(saved.linked && saved.auto && saved.timetableRevision<3)
-                persist(saved.copy(lastCalendarCheck=0,timetableRevision=3))
+            if(saved.linked && saved.auto && saved.timetableRevision<4)
+                persist(saved.copy(lastCalendarCheck=0,timetableRevision=4,retryRound=0))
             schedule(current.value)
             catchUp()
         }
@@ -233,7 +256,7 @@ class AcademicSync(private val app:MateApp) {
             ensureLoaded()
             val old=current.value
             require(old.linked && (!enable || !old.expired))
-            persist(old.copy(auto=enable,lastCalendarCheck=if(enable)0 else old.lastCalendarCheck))
+            persist(old.copy(auto=enable,retryRound=0,waitingForNetwork=false,lastCalendarCheck=if(enable)0 else old.lastCalendarCheck))
             schedule(current.value)
             if(enable)catchUp()
         }
@@ -271,7 +294,7 @@ class AcademicSync(private val app:MateApp) {
         }
     }
 
-    suspend fun refresh(login:Boolean=false,background:Boolean=false,continued:Boolean=false,oneTap:Boolean=false):String=withContext(Dispatchers.IO){
+    suspend fun refresh(login:Boolean=false,background:Boolean=false,continued:Boolean=false,oneTap:Boolean=false,retry:Boolean=false):String=withContext(Dispatchers.IO){
         gate.withLock {
             ensureLoaded()
             val old=current.value
@@ -281,13 +304,19 @@ class AcademicSync(private val app:MateApp) {
             val cm=app.getSystemService(ConnectivityManager::class.java)
             val route=cm.activeNetwork?.let(cm::getNetworkCapabilities)
             if(background){
-                if(!old.auto)return@withLock "暂未到同步时间"
-                val delay=old.nextCheckDelay(at,route?.campusTransport()==true,old.needsCalendarRepair(app.store.load()))
+                if(!old.auto || retry && !old.retryAllowed())return@withLock "暂未到同步时间"
+                val delay=old.nextCheckDelay(at,retry || route?.campusTransport()==true,old.needsCalendarRepair(app.store.load()))
                 if(delay>0 && old.lastCalendarCheck>0 && at-old.lastCalendarCheck in 0 until 30*MINUTE)
                     return@withLock "暂未到同步时间"
             }
-            if(route?.usableForSchool()!=true)
+            if(route?.usableForSchool()!=true){
+                if(old.periodicAllowed()){
+                    val waiting=old.copy(waitingForNetwork=true)
+                    if(!old.waitingForNetwork)persist(waiting)
+                    scheduleRetry(waiting,retry)
+                }
                 return@withLock "请先连接可用网络，必要时连接校园网"
+            }
             val slots=app.store.load().term.slots
             var verified=false
             var signIn:SignInResult?=null
@@ -336,7 +365,12 @@ class AcademicSync(private val app:MateApp) {
                 else old.copy(expired=old.expired || login,attempt=at,issue="暂时未能核对教务账号，请检查校园网和登录状态")
             }
             currentCoroutineContext().ensureActive()
-            val checked=fresh.copy(timetableRevision=3,auto=fresh.auto || login && verified,lastCalendarCheck=at)
+            val checked=fresh.copy(timetableRevision=4,auto=fresh.auto || login && verified,lastCalendarCheck=at,
+                waitingForNetwork=false,retryRound=when{
+                    login || old.term!=fresh.term || !old.hasCalendarBacklog()->0
+                    retry->(old.retryRound+1).coerceAtMost(MAX_CALENDAR_RETRIES)
+                    else->old.retryRound
+                })
             val merged=if(verified && checked.canWriteCalendar(oneTap)){
                 try{commitCalendar(old,checked,slots,oneTap)}
                 catch(e:CancellationException){throw e}
@@ -364,7 +398,7 @@ class AcademicSync(private val app:MateApp) {
                 saveGrant(null)
             }
             if(!verified && next.expired && !login && (signIn!=null || enrolled.value))school.notifyUser()
-            schedule(next)
+            schedule(next,retry)
             if(next.calendarAt==at && verified)
                 return@withLock listOf(next.calendarSummary,next.issue).filter{it.isNotBlank()}.joinToString("\n")
             next.issue.ifBlank{if(next.lastRecovered==at)"已自动恢复登录并同步教务" else "已更新本科教务数据"}
@@ -373,7 +407,8 @@ class AcademicSync(private val app:MateApp) {
     // Persist the comparison baseline before posting. Repeated reads, app restarts
     // and a disabled notification channel must not replay an old change.
     internal suspend fun publishCalendar(old:AcademicSnapshot,merged:AcademicSnapshot,explicit:Boolean=false):AcademicSnapshot{
-        val next=merged.recordChanges(old,app.store.load()).recordImportResult(old,explicit).recordGrades(old)
+        val recorded=merged.recordChanges(old,app.store.load()).recordImportResult(old,explicit).recordGrades(old)
+        val next=if(recorded.retryRound!=0 && !recorded.hasCalendarBacklog())recorded.copy(retryRound=0) else recorded
         persist(next)
         val scores=next.gradeHistory.firstOrNull()
         if(next.gradeAlerts && scores!=null && scores!=old.gradeHistory.firstOrNull()){
@@ -424,13 +459,20 @@ class AcademicSync(private val app:MateApp) {
         WebStorage.getInstance().deleteAllData()
         withContext(Dispatchers.IO){jar.flush()}
     }
-    internal companion object {const val STORE_KEY="academic-snapshot-v1"}
+    internal companion object {
+        const val STORE_KEY="academic-snapshot-v1"
+        const val RETRY="personal-office-retry-v1"
+        const val CATCH_UP="personal-office-catchup"
+    }
 }
 
 class AcademicWorker(context:Context,params:WorkerParameters):CoroutineWorker(context,params){
     override suspend fun doWork():Result=try{
-        applicationContext.mate.academic.refresh(background=true)
-        Result.success()
+        val sync=applicationContext.mate.academic
+        val retry=AcademicSync.RETRY in tags
+        sync.refresh(background=true,retry=retry)
+        if(retry && sync.state.value.retryAllowed() && runAttemptCount+1<MAX_CALENDAR_RETRIES)
+            Result.retry() else Result.success()
     }catch(e:CancellationException){throw e}
     catch(_:Exception){if(runAttemptCount<1)Result.retry()else Result.failure()}
 }

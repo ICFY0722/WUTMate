@@ -109,6 +109,81 @@ class AcademicCalendarTest {
         assertFalse(saved.copy(expired=true).needsCalendarRepair(Data()))
     }
 
+    @Test fun retryEligibilitySurvivesRestartAndStopsOnPauseOrChallenge(){
+        val good=first.copy(lastCalendarCheck=10)
+        assertFalse(good.hasCalendarBacklog())
+        for(s in listOf(good.copy(examTime=0),good.copy(lessonTime=0),good.copy(calendarWriteFailed=true),
+            good.copy(unscheduled=listOf("待排")),good.copy(partialLessons=true),good.copy(retryRows=listOf("jw_x")),
+            good.copy(waitingForNetwork=true))){
+            val stored=Json.decodeFromString(AcademicSnapshot.serializer(),Json.encodeToString(AcademicSnapshot.serializer(),s))
+            assertTrue(stored.retryAllowed())
+            assertEquals(5*MINUTE,stored.nextCheckDelay(10,arrival=true))
+            assertEquals(0L,stored.nextCheckDelay(10+5*MINUTE,arrival=true))
+            assertFalse(stored.copy(auto=false).retryAllowed())
+            assertFalse(stored.copy(owner="").retryAllowed())
+            assertFalse(stored.copy(expired=true,issue="需要验证码").retryAllowed())
+        }
+        val deferred=good.copy(retryRound=MAX_CALENDAR_RETRIES,examTime=0)
+        assertFalse(deferred.retryAllowed())
+        assertEquals(0L,deferred.nextCheckDelay(10+5*MINUTE,arrival=true))
+    }
+
+    @Test fun firstSuccessfulReadAfterPartialFailureNotifiesOnlyCommittedRows(){
+        val prior=first.copy(lastCalendarCheck=10,examTime=0,exams=emptyList())
+        val initial=prior.mergeCalendar(AcademicSnapshot(),Data())
+        val request=first.copy(lastCalendarCheck=20,attempt=20,examTime=20,lessonTime=20)
+        val fixed=request.mergeCalendar(initial.state,initial.data)
+        val report=fixed.state.recordChanges(initial.state,fixed.data).recordImportResult(initial.state)
+        assertTrue("已补齐考试 · 实验" in report.changes.single().preview())
+        assertEquals(1,report.changes.single().size)
+        assertFalse(report.hasCalendarBacklog())
+        val repeated=report.copy(attempt=30,examTime=30,lessonTime=30,lastCalendarCheck=30).mergeCalendar(report,fixed.data)
+        assertSame(fixed.data,repeated.data)
+        assertEquals(report.changes,repeated.state.recordChanges(report,repeated.data).recordImportResult(report).changes)
+    }
+
+    @Test fun correctedWeekAndNewlyScheduledExamAreReportedOnce(){
+        val pending=first.copy(lastCalendarCheck=10,lessons=emptyList(),exams=emptyList(),
+            partialLessons=true,skippedLessons=listOf("实验 · 上课周次缺失或无效"),unscheduled=listOf("实验"))
+        val result=first.copy(attempt=20,lastCalendarCheck=20,lessonTime=20,examTime=20).mergeCalendar(pending,Data())
+        val batch=result.state.recordChanges(pending,result.data).recordImportResult(pending).changes.single()
+        assertEquals(2,batch.repaired.size)
+        assertTrue(batch.entries.isEmpty())
+        assertTrue(batch.problems.isEmpty())
+        assertFalse(result.state.retryAllowed())
+    }
+
+    @Test fun conflictsRetryUntilResolvedButNeverReverseManualDeletion(){
+        val other=b.copy(id="manual",place="个人地点")
+        val held=first.copy(lastCalendarCheck=10).mergeCalendar(AcademicSnapshot(),Data(courses=listOf(other)))
+        assertEquals(listOf(b.id),held.state.retryRows)
+        assertTrue(held.state.retryAllowed())
+        val partial=held.state.copy(attempt=20,lastCalendarCheck=20,lessonTime=20).mergeCalendar(held.state,held.data)
+        assertEquals(listOf(b.id),partial.state.retryRows)
+        val released=partial.data.revise("移除手工安排",listOf(other),emptyList())
+        val fixed=partial.state.copy(attempt=30,lessonTime=30,examTime=30,lastCalendarCheck=30).mergeCalendar(partial.state,released)
+        assertEquals(1,fixed.state.repairedRows.size)
+        assertFalse(fixed.state.hasCalendarBacklog())
+        val removed=fixed.data.revise("删除",listOf(b),emptyList())
+        val protected=fixed.state.mergeCalendar(fixed.state,removed)
+        assertTrue(protected.state.repairedRows.isEmpty())
+        assertFalse(protected.state.hasCalendarBacklog())
+        assertSame(removed,protected.data)
+    }
+
+    @Test fun blockedRescheduleNotifiesAfterPersonalConflictClears(){
+        val v=initial()
+        val extra=seat.copy(id="mine",name="个人安排",exam=false)
+        val d=v.data.revise("临时安排",emptyList(),listOf(extra))
+        val blocked=v.state.next().mergeCalendar(v.state,d)
+        assertTrue(seat.id in blocked.state.retryRows)
+        val free=blocked.data.revise("移除冲突",listOf(extra),emptyList())
+        val fixed=blocked.state.copy(attempt=30,lessonTime=30,examTime=30).mergeCalendar(blocked.state,free)
+        assertEquals("座位 3",fixed.data.courses.single{it.id==b.id}.memo)
+        assertTrue("已补齐考试" in fixed.state.repairedRows.single())
+        assertTrue(fixed.state.retryRows.isEmpty())
+    }
+
     @Test fun loginAndRestartAreIdempotent(){
         val v=initial()
         assertEquals(listOf(a,b),v.data.courses)

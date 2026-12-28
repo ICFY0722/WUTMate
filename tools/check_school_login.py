@@ -33,7 +33,7 @@ def verify(lab: Device, check_form: bool = False) -> None:
                     return
         raise RuntimeError("Missing app control: "+label)
 
-    require("versionName=1.11.0" in lab.shell("dumpsys package "+package), "Install 1.11.0 first")
+    require("versionName=1.12.0" in lab.shell("dumpsys package "+package), "Install 1.12.0 first")
     lab.shell("am start -W -n cn.wutmate/cn.wutmate.MainActivity -a android.intent.action.MAIN -c android.intent.category.LAUNCHER")
     click("我的")
     click("学校账号")

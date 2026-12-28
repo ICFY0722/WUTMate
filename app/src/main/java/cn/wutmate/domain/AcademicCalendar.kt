@@ -43,12 +43,22 @@ internal fun AcademicSnapshot.needsCalendarRepair(d:Data):Boolean{
     return lessonTime==attempt && lessons.any(::absent) || examTime==attempt && exams.any(::absent)
 }
 
+// Keep the normal poll even after the short retry window. A route change may wake
+// pending rows sooner. Never retry a user removal, a paused account or a challenge.
+internal const val MAX_CALENDAR_RETRIES=3
+internal fun AcademicSnapshot.hasCalendarBacklog()=waitingForNetwork || partialLessons ||
+    calendarWriteFailed || unscheduled.isNotEmpty() || retryRows.isNotEmpty() ||
+    lastCalendarCheck>0 && (lessonTime!=lastCalendarCheck || examTime!=lastCalendarCheck)
+
+internal fun AcademicSnapshot.retryAllowed()=periodicAllowed() && hasCalendarBacklog() &&
+    (waitingForNetwork || retryRound<MAX_CALENDAR_RETRIES)
+
 internal fun AcademicSnapshot.nextCheckDelay(at:Long,arrival:Boolean=false,localGap:Boolean=false):Long{
     val elapsed=at-lastCalendarCheck
     if(lastCalendarCheck==0L || elapsed<0)return 0L
-    val incomplete=partialLessons || calendarWriteFailed || lessonTime!=lastCalendarCheck || examTime!=lastCalendarCheck
+    val incomplete=hasCalendarBacklog()
     val interval=when{
-        localGap || incomplete && arrival->5*MINUTE
+        localGap || waitingForNetwork || incomplete && arrival->5*MINUTE
         incomplete->30*MINUTE
         else->3*60*MINUTE
     }
@@ -80,6 +90,10 @@ internal fun AcademicSnapshot.mergeCalendar(old:AcademicSnapshot,d:Data,explicit
         else if(link.removed && current[id]==link.saved)links[id]=link.copy(removed=false)
     }
     val known=if(sameTerm)(old.lessons+old.exams).mapTo(hashSetOf()){it.id} else emptySet()
+    val retries=linkedSetOf<String>()
+    val priorRetries=if(sameTerm)old.retryRows.toHashSet() else emptySet()
+    val failedLessons=if(sameTerm)old.skippedLessons.mapTo(hashSetOf()){it.substringBefore(" · ")} else emptySet()
+    val waitingExams=if(sameTerm)old.unscheduled.mapTo(hashSetOf()){it.substringBefore(" · ")} else emptySet()
     val repairs=mutableSetOf<String>()
     val reasons=mutableMapOf<String,String>()
     fun explain(c:Course,reason:String){reasons[c.id]=reason}
@@ -132,6 +146,7 @@ internal fun AcademicSnapshot.mergeCalendar(old:AcademicSnapshot,d:Data,explicit
                 else->{
                     ignored+=r.id
                     unresolved+=p.saved.id
+                    if(!exam && partialLessons && current[p.saved.id]==p.saved)retries+=r.id
                     explain(r,if(!exam && partialLessons)"课表返回不完整，暂不调整原课次"
                         else "本机已手动修改，未覆盖")
                 }
@@ -141,6 +156,7 @@ internal fun AcademicSnapshot.mergeCalendar(old:AcademicSnapshot,d:Data,explicit
             if(left.any{sameSubject(it,c)} || c.id in current || c.id in links){
                 held++
                 ignored+=c.id
+                retries+=c.id
                 explain(c,"有多条可能对应的日程，无法确认要更新哪一条")
             }else if(!explicit && c.id in removed){
                 explain(c,"本机已删除或撤销，保留你的选择")
@@ -168,6 +184,7 @@ internal fun AcademicSnapshot.mergeCalendar(old:AcademicSnapshot,d:Data,explicit
         }
         if(blocked){
             held++
+            retries+=p.remote.id
             explain(p.remote,if(p.previous==null)"同名日程时间重叠，请核对本机安排" else "调整后的时间与个人日程冲突，保留原安排")
             p.previous?.let{unresolved+=it.saved.id;ignored+=p.remote.id}
         }
@@ -176,12 +193,24 @@ internal fun AcademicSnapshot.mergeCalendar(old:AcademicSnapshot,d:Data,explicit
     val before=safe.mapNotNull{it.previous?.saved}
     val after=safe.map{it.local}
     require(d.courses.size+after.size-before.size<=4000){"课表记录过多，请先整理旧课次"}
+    // A first successful module read after an outage can have no comparison
+    // baseline. Mark only meetings actually written, never a successful empty read.
+    if(sameTerm)for(p in safe){
+        val c=p.remote
+        val previousRead=if(c.exam)old.examTime else old.lessonTime
+        val failedRead=old.lastCalendarCheck>0 && previousRead!=old.lastCalendarCheck ||
+            (if(c.exam)"查询考试" else "查询课表") in old.importIssueKeys || "教务" in old.importIssueKeys
+        if(c.id in priorRetries || old.calendarWriteFailed && c.id in known ||
+            p.previous==null && (failedRead || c.name in (if(c.exam)waitingExams else failedLessons)))
+            repairs+=c.id
+    }
     val restored=safe.filter{it.remote.id in repairs}
     val added=safe.filter{it.previous==null && it.remote.id !in repairs}
     val label=buildList{
         if(restored.isNotEmpty())add("自动补齐 ${restored.count{!it.local.exam}} 个课次、${restored.count{it.local.exam}} 场考试")
         if(added.isNotEmpty())add("新增 ${added.count{!it.local.exam}} 个课次、${added.count{it.local.exam}} 场考试")
-        if(before.isNotEmpty())add("更新 ${before.size} 项")
+        val updates=safe.count{it.previous!=null && it.remote.id !in repairs}
+        if(updates>0)add("更新 $updates 项")
     }.joinToString("，")
     val updated=if(safe.isEmpty())d else d.revise("本科教务 · $label",before,after)
     for(p in safe)links[p.local.id]=p.link
@@ -228,8 +257,10 @@ internal fun AcademicSnapshot.mergeCalendar(old:AcademicSnapshot,d:Data,explicit
             if(examTime!=attempt)addAll(old.exams.map{it.id})
         }
         ignored+=old.protectedSources.filter{it in stale}
+        retries+=priorRetries.filter{it in stale}
     }
     val snapshot=copy(links=links.values.toList(),calendarAt=attempt,calendarSummary=receipt,calendarWriteFailed=false,
+        retryRows=retries.toList(),waitingForNetwork=false,
         repairedRows=restored.sortedByDescending{it.remote.exam}.map{"已补齐"+it.remote.importDescription()},blockedRows=blocked,
         reviewLocal=(keepReviews+missing+unresolved).distinct(),protectedSources=ignored.toList())
     return CalendarMerge(snapshot,updated,receipt)
