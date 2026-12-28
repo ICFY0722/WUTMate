@@ -247,12 +247,15 @@ class UserFlowsTest {
             findRow("查看修改记录")
             ui.onNodeWithText("一键导入课表和考试").assertDoesNotExist()
             findRow("自动同步教务");tap("自动同步教务")
-            ui.waitUntil(8000){!app.academic.state.value.auto}
+            ui.waitUntil(8000){!app.academic.state.value.auto && hub.busy.isBlank()}
+            ui.waitForIdle()
             findRow("一键导入课表和考试")
             findRow("自动恢复登录");tap("自动恢复登录")
-            ui.waitUntil(8000){!app.academic.state.value.recover}
+            ui.waitUntil(8000){!app.academic.state.value.recover && hub.busy.isBlank()}
+            ui.waitForIdle()
             tap("自动恢复登录")
-            ui.waitUntil(8000){app.academic.state.value.recover}
+            ui.waitUntil(8000){app.academic.state.value.recover && hub.busy.isBlank()}
+            ui.waitForIdle()
             findRow("密码自动登录");tap("密码自动登录")
             waitFor("本人学号")
             ui.onNodeWithText("本人学号").performTextInput("test-user")
@@ -292,11 +295,12 @@ class UserFlowsTest {
         try{
             vault.set(key,kotlinx.serialization.json.Json.encodeToString(AcademicSnapshot.serializer(),s))
             runBlocking{app.academic.start()}
-            ui.runOnUiThread{
-                ui.activity.startActivity(android.content.Intent(ui.activity,MainActivity::class.java)
-                    .setAction("cn.wutmate.OPEN").addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    .putExtra("ref",cn.wutmate.notify.Notifier.OFFICE_REF).putExtra("tab",4))
-            }
+            val target=ui.activity
+            val open=android.content.Intent(target,MainActivity::class.java)
+                .setAction("cn.wutmate.OPEN")
+                .putExtra("ref",cn.wutmate.notify.Notifier.OFFICE_REF).putExtra("tab",4)
+            val instrumentation=androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+            ui.runOnIdle{instrumentation.callActivityOnNewIntent(target,open)}
             waitFor("课表和考试变动")
             waitFor("考场 东楼 → 西楼")
             assertTrue(ui.runOnIdle{hub.containsSecret})
