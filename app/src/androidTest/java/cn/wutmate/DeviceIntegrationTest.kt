@@ -164,6 +164,65 @@ class DeviceIntegrationTest {
         }finally{app.store.update{saved}}
     }
 
+    @Test fun gradeNoticesShowMarksAndRespectAccountAndPrivacySettings()=runBlocking<Unit>{
+        isolated()
+        val sync=cn.wutmate.sources.AcademicSync(app)
+        val manager=app.getSystemService(NotificationManager::class.java)
+        val vault=cn.wutmate.data.Vault(app)
+        val saved=app.store.load()
+        check(!vault.contains(cn.wutmate.sources.AcademicSync.STORE_KEY))
+        fun active(ref:String)=manager.activeNotifications.firstOrNull{it.id==ref.hashCode()}?.notification
+        fun grade()=active(Notifier.GRADES_REF)
+        fun text()=grade()?.extras?.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+        val at=now()
+        val course=SchoolGrade("模拟力学","待发布","2","第一学期","必修")
+        val lesson=Course(id="jw_lab",name="实验课",onDay=today()+1)
+        suspend fun update(old:AcademicSnapshot,score:String):AcademicSnapshot{
+            val t=old.attempt+1
+            return sync.publishCalendar(old,old.copy(attempt=t,gradeTime=t,grades=listOf(course.copy(result=score))))
+        }
+        try{
+            app.store.update{Data()}
+            app.notifier.dismissAcademic()
+            val first=sync.publishCalendar(AcademicSnapshot(),AcademicSnapshot(owner="lab",term="test",
+                attempt=at,gradeTime=at,lessonTime=at,grades=listOf(course)))
+            assertNull(grade())
+            val result=sync.publishCalendar(first,first.copy(attempt=at+1,gradeTime=at+1,lessonTime=at+1,
+                lessons=listOf(lesson),grades=listOf(course.copy(result="87.5"))))
+            awaitCondition{grade()!=null && active(Notifier.OFFICE_REF)!=null}
+            assertTrue("模拟力学" in text() && "87.5 分" in text())
+            assertEquals(Notification.VISIBILITY_SECRET,grade()?.visibility)
+            assertNotNull(grade()?.contentIntent)
+            assertFalse(app.getSharedPreferences("secure.local",0).all.values.joinToString().contains("模拟力学"))
+            sync.changeAlerts(false)
+            awaitCondition{active(Notifier.OFFICE_REF)==null}
+            assertNotNull(grade())
+            app.notifier.dismissGrades()
+            awaitCondition{grade()==null}
+            val same=update(result,"87.50")
+            delay(300)
+            assertNull(grade())
+            val correction=update(same,"89")
+            awaitCondition{"更正 87.5 分 → 89 分" in text()}
+            app.store.update{it.copy(options=Options(hideContent=true))}
+            val hidden=update(correction,"90")
+            awaitCondition{text()=="打开应用查看详情"}
+            sync.gradeAlerts(false)
+            awaitCondition{grade()==null}
+            val off=update(hidden.copy(gradeAlerts=false),"91")
+            delay(300)
+            assertNull(grade())
+            val restarted=cn.wutmate.sources.AcademicSync(app)
+            restarted.start()
+            assertFalse(restarted.state.value.gradeAlerts)
+            assertEquals(off.gradeHistory,restarted.state.value.gradeHistory)
+            assertEquals(4,off.gradeHistory.size)
+        }finally{
+            sync.clear()
+            app.store.update{saved}
+        }
+    }
+
     @Test fun schoolChangesPostDetailsOnceAndRespectPrivacy()=runBlocking<Unit>{
         isolated()
         val sync=cn.wutmate.sources.AcademicSync(app)

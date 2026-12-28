@@ -13,7 +13,7 @@ import kotlinx.serialization.Serializable
     }
 }
 
-private fun String.displayField()=replace(Regex("""[\s\p{Cc}\p{Cf}]+""")," ").trim().take(100).ifBlank{"未公布"}
+internal fun String.displayField()=replace(Regex("""[\s\p{Cc}\p{Cf}]+""")," ").trim().take(100).ifBlank{"未公布"}
 private fun Course.slot()="${date(onDay)} ${weekName(onDay)} ${clock(start)}–${clock(end)}"
 private fun Course.seat()=memo.substringAfter("座位 ","")
 private fun Course.kind()=if(exam)"考试" else "课程"

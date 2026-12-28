@@ -231,12 +231,21 @@ class AcademicSync(private val app:MateApp) {
         }
     }
 
+    suspend fun gradeAlerts(enable:Boolean)=withContext(Dispatchers.IO){
+        gate.withLock{
+            ensureLoaded()
+            require(current.value.linked)
+            persist(current.value.copy(gradeAlerts=enable))
+            if(!enable)app.notifier.dismissGrades()
+        }
+    }
+
     suspend fun changeAlerts(enable:Boolean)=withContext(Dispatchers.IO){
         gate.withLock{
             ensureLoaded()
             require(current.value.linked)
             persist(current.value.copy(changeAlerts=enable))
-            if(!enable)app.notifier.dismissAcademic()
+            if(!enable)app.notifier.dismissSchedule()
         }
     }
 
@@ -339,8 +348,13 @@ class AcademicSync(private val app:MateApp) {
     // Persist the comparison baseline before posting. Repeated reads, app restarts
     // and a disabled notification channel must not replay an old change.
     internal suspend fun publishCalendar(old:AcademicSnapshot,merged:AcademicSnapshot):AcademicSnapshot{
-        val next=merged.recordChanges(old,app.store.load())
+        val next=merged.recordChanges(old,app.store.load()).recordGrades(old)
         persist(next)
+        val scores=next.gradeHistory.firstOrNull()
+        if(next.gradeAlerts && scores!=null && scores!=old.gradeHistory.firstOrNull()){
+            runCatching{app.notifier.grades(app.store.load(),scores)}
+                .onFailure{if(it is CancellationException)throw it}
+        }
         val batch=next.changes.firstOrNull()
         if(next.changeAlerts && batch!=null && batch!=old.changes.firstOrNull()){
             runCatching{app.notifier.academic(app.store.load(),batch)}

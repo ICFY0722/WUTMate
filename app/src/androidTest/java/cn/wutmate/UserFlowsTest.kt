@@ -286,6 +286,39 @@ class UserFlowsTest {
             assertEquals(s.exams,app.store.state.value!!.courses)
         }finally{runBlocking{app.academic.clear()}}
     }
+    @Test fun gradeNotificationOpensProtectedResultsAndCanBeDisabled(){
+        val key=cn.wutmate.sources.AcademicSync.STORE_KEY
+        val vault=cn.wutmate.data.Vault(app)
+        check(!vault.contains(key))
+        val line="模拟英语  91 分 · 第一学期"
+        val s=AcademicSnapshot(owner="fixture",term="test",gradeHistory=listOf(GradeUpdate(now(),listOf(line))))
+        try{
+            vault.set(key,kotlinx.serialization.json.Json.encodeToString(AcademicSnapshot.serializer(),s))
+            runBlocking{app.academic.start()}
+            val target=ui.activity
+            val open=android.content.Intent(target,MainActivity::class.java).setAction("cn.wutmate.OPEN")
+                .putExtra("ref",cn.wutmate.notify.Notifier.GRADES_REF).putExtra("tab",4)
+            val instrumentation=androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+            ui.runOnIdle{
+                val launch=target.intent
+                try{instrumentation.callActivityOnNewIntent(target,open)}
+                finally{target.intent=launch}
+            }
+            waitFor("出分记录")
+            waitFor(line)
+            assertTrue(ui.runOnIdle{hub.containsSecret})
+            back()
+            ui.runOnIdle{hub.open(Dest.ACADEMIC)}
+            waitFor("学校账号")
+            ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("成绩发布通知"))
+            ui.onNodeWithText("成绩发布通知").performScrollTo().assertIsDisplayed()
+            tap("成绩发布通知")
+            ui.waitUntil(8000){!app.academic.state.value.gradeAlerts && hub.busy.isBlank()}
+            assertTrue(app.academic.state.value.changeAlerts)
+            ui.onNodeWithText(line).assertDoesNotExist()
+        }finally{runBlocking{app.academic.clear()}}
+    }
+
     @Test fun officeNotificationOpensProtectedChangeHistory(){
         val key=cn.wutmate.sources.AcademicSync.STORE_KEY
         val vault=cn.wutmate.data.Vault(app)

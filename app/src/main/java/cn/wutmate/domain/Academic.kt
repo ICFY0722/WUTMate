@@ -15,7 +15,8 @@ internal fun schoolAddress(url:String,home:Boolean=false):Boolean=runCatching {
         (!home || u.host==OFFICE_HOST && u.rawPath=="/jwapp/sys/homeapp/index.do")
 }.getOrDefault(false)
 
-@Serializable data class SchoolGrade(val name:String,val result:String,val credit:String,val term:String,val kind:String)
+@Serializable data class SchoolGrade(val name:String,val result:String,val credit:String,val term:String,val kind:String,
+    val code:String="",val retake:String="")
 @Serializable data class AcademicSnapshot(
     val owner:String="",val auto:Boolean=false,val expired:Boolean=false,val attempt:Long=0,val issue:String="",
     val term:String="",val lessons:List<Course> = emptyList(),val exams:List<Course> = emptyList(),
@@ -25,7 +26,9 @@ internal fun schoolAddress(url:String,home:Boolean=false):Boolean=runCatching {
     val links:List<OfficeLink> = emptyList(),val codes:Map<String,String> = emptyMap(),val partialLessons:Boolean=false,
     val lastCalendarCheck:Long=0,val calendarAt:Long=0,val calendarSummary:String="",val reviewLocal:List<String> = emptyList(),
     val protectedSources:List<String> = emptyList(),
-    val changeAlerts:Boolean=true,val changes:List<OfficeChanges> = emptyList()
+    val changeAlerts:Boolean=true,val changes:List<OfficeChanges> = emptyList(),
+    val gradeAlerts:Boolean=true,val gradeHistory:List<GradeUpdate> = emptyList(),
+    val retainedGrades:List<SchoolGrade> = emptyList()
 ) {
     val linked get()=owner.isNotEmpty()
     fun status()=when{
@@ -174,7 +177,9 @@ private suspend fun OfficeCall.grades():List<SchoolGrade> {
         if(expected<0)expected=total
         require(total==expected && total in 0..1200 && pages.add(stableHash(rows.toString())))
         for(r in rows)grades+=SchoolGrade(r.required("KCM"),r.field("ZCJ",30).ifBlank{"待发布"},
-            r.field("XF",12),r.field("XNXQDM_DISPLAY").ifBlank{r.field("XNXQDM")},r.field("KCXZDM_DISPLAY"))
+            r.field("XF",12),r.field("XNXQDM_DISPLAY").ifBlank{r.field("XNXQDM")},r.field("KCXZDM_DISPLAY"),
+            r.field("XSKCH").takeUnless{it.isBlank() || it=="-"}?.let{stableHash(it)}?:r.courseKey(),
+            r.field("CXCKDM_DISPLAY").takeUnless{it=="-"}.orEmpty())
         if(grades.size==expected)return grades
         require(rows.isNotEmpty() && grades.size<expected)
     }

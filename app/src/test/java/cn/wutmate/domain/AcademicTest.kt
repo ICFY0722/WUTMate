@@ -253,6 +253,23 @@ class AcademicTest {
         assertTrue(after.additions(Data(),false).isEmpty())
         assertTrue(after.issue.contains("课表、成绩"))
     }
+    @Test fun gradeReleaseAfterVerifiedPaginationAndRecovery(){
+        val prior=sync()
+        fun read(old:AcademicSnapshot,at:Long,broken:Boolean)=sync(old,at){api,p->
+            if(api!=OfficeApi.GRADES)call(api,p)
+            else if(p.getValue("pageNumber")=="1" || broken)obj(payload.getValue(api).replace("Size\":1","Size\":2"))
+            else obj("""{"datas":{"xscjcx":{"rows":[{"KCM":"大学物理","ZCJ":96.5,"CXCKDM_DISPLAY":"补考","XSKCH":"fixture-1","XNXQDM_DISPLAY":"第一学期"}],"totalSize":2}}}""")
+        }.recordGrades(old)
+        val broken=read(prior,stamp+1,true)
+        assertTrue(broken.gradeHistory.isEmpty())
+        val good=read(broken,stamp+2,false)
+        assertEquals(stableHash("fixture-1"),good.grades.last().code)
+        val line=good.gradeHistory.single().entries.single()
+        assertTrue("大学物理" in line && "96.5 分" in line && "补考" in line)
+        assertFalse("fixture-1" in line)
+        assertEquals(good.gradeHistory,read(good,stamp+3,false).gradeHistory)
+    }
+
     @Test fun pagedGradesAndTruncatedPage(){
         val s=sync {api,p->if(api!=OfficeApi.GRADES)call(api,p) else obj(
             payload.getValue(api).replace("数学","数学"+p.getValue("pageNumber")).replace("Size\":1","Size\":2")

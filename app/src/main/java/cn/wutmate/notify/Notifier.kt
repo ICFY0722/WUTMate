@@ -128,7 +128,14 @@ class Notifier(private val app:MateApp) {
         return PendingIntent.getBroadcast(app,id,i,PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT)
     }
 
-    internal fun dismissAcademic(){nm.cancel(OFFICE_REF.hashCode())}
+    internal fun dismissGrades(){nm.cancel(GRADES_REF.hashCode())}
+    internal fun dismissSchedule(){nm.cancel(OFFICE_REF.hashCode())}
+    internal fun dismissAcademic(){dismissSchedule();dismissGrades()}
+    internal fun grades(s:Data,batch:GradeUpdate):Boolean{
+        val configured=s.reminders.defaults[Channel.IMPORTANT]
+        val rule=(configured?:standard(Channel.IMPORTANT).copy(privateText=false)).copy(lock=2)
+        return post(s,Alert(GRADES_REF,GRADES_REF,GRADES_REF,batch.at,Channel.IMPORTANT,batch.title,batch.preview(),rule))
+    }
     internal fun academic(s:Data,batch:OfficeChanges):Boolean{
         val configured=s.reminders.defaults[Channel.CHANGE]
         val rule=(configured?:standard(Channel.CHANGE).copy(privateText=false)).copy(lock=2)
@@ -155,9 +162,10 @@ class Notifier(private val app:MateApp) {
         val visibility=when(r.lock){1->NotificationCompat.VISIBILITY_PUBLIC;2->NotificationCompat.VISIBILITY_SECRET;else->NotificationCompat.VISIBILITY_PRIVATE}
         val sound=if(rings)r.tone.takeIf{it.startsWith("content://")}?.let(Uri::parse)?:RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION) else null
         // Notification channels are immutable after creation. Reuse the channel for the same sound policy.
-        val office=a.key==OFFICE_REF
-        val label=if(office)"课表和考试变动" else a.type.label
-        val channel=(if(office)"mate.office." else "mate.${a.type.name}.")+listOf(method.name,level,sound?.toString(),r.vibration,visibility).hashCode().toUInt().toString(16)
+        val office=a.key==OFFICE_REF || a.key==GRADES_REF
+        val label=when(a.key){GRADES_REF->"成绩更新";OFFICE_REF->"课表和考试变动";else->a.type.label}
+        val prefix=when(a.key){GRADES_REF->"mate.grades.";OFFICE_REF->"mate.office.";else->"mate.${a.type.name}."}
+        val channel=prefix+listOf(method.name,level,sound?.toString(),r.vibration,visibility).hashCode().toUInt().toString(16)
         if(nm.getNotificationChannel(channel)==null) {
             val nc=NotificationChannel(channel,"$label · ${method.label}",level).apply {
                 description="理小伴的${label}提醒"
@@ -229,6 +237,7 @@ class Notifier(private val app:MateApp) {
     }
 
     companion object {
+        internal const val GRADES_REF="@office-grades"
         internal const val OFFICE_REF="@office-changes"
         const val TICK="cn.wutmate.ALARM"
         const val DONE="cn.wutmate.COMPLETE"
