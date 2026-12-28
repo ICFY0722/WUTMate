@@ -20,8 +20,8 @@ android {
         applicationId = "cn.wutmate"
         minSdk = 28
         targetSdk = 37
-        versionCode = 14
-        versionName = "1.12.0"
+        versionCode = 15
+        versionName = "1.13.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }

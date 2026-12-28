@@ -53,6 +53,14 @@ internal fun AcademicSnapshot.hasCalendarBacklog()=waitingForNetwork || partialL
 internal fun AcademicSnapshot.retryAllowed()=periodicAllowed() && hasCalendarBacklog() &&
     (waitingForNetwork || retryRound<MAX_CALENDAR_RETRIES)
 
+// A new campus route warrants a fresh read even if the last sync succeeded.
+// Coalesce Wi-Fi flapping and concurrent work behind the same five-minute floor.
+internal fun AcademicSnapshot.arrivalCooldown(at:Long):Long{
+    val elapsed=at-lastCalendarCheck
+    return if(lastCalendarCheck<=0L || elapsed<0)0L else (5*MINUTE-elapsed).coerceAtLeast(0L)
+}
+internal fun AcademicSnapshot.arrivalDelayMs(at:Long)=arrivalCooldown(at)+8000L
+
 internal fun AcademicSnapshot.nextCheckDelay(at:Long,arrival:Boolean=false,localGap:Boolean=false):Long{
     val elapsed=at-lastCalendarCheck
     if(lastCalendarCheck==0L || elapsed<0)return 0L

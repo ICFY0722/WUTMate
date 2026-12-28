@@ -146,3 +146,11 @@ AcademicCalendar 从实际写入的补齐项生成明细，未匹配项只使用
 AcademicSnapshot 在加密缓存中记录断网状态、未完成课次的来源 ID 与重试轮数。课表和考试独立保留失败状态，切换学期重置。WorkManager 的唯一单次任务 personal-office-retry-v1 要求 CONNECTED，首次按上次检查后的五分钟冷却安排，持续失败时按 10 分钟和 20 分钟退避。保留既有周期任务及默认路由回调，以兼容校内可用但系统外网验证未通过的网络。所有入口在账号锁内检查授权、重试条件和间隔，关闭同步或退出会撤销排队任务。
 
 自动补齐仍然依赖本轮完整身份核对和实际日程写入。标记之前失败的分项、上次无法解析的记录、待排考试以及冲突解除后真正写入的日程。新增校方条目与补齐明细去重，其他时间、地点变更仍可查看。任务标签不包含账号、密码或课程内容。
+
+## 1.13.0 教务联网唤醒
+
+通过 [ConnectivityManager.registerNetworkCallback](https://developer.android.com/reference/android/net/ConnectivityManager#registerNetworkCallback(android.net.NetworkRequest,%20android.app.PendingIntent)) 注册显式不可变广播。系统持有 PendingIntent，普通进程回收后可投递给未导出的 SchoolNetworkReceiver。冷启动复用已有令牌，开机和覆盖安装时按授权重建，暂停或退出时注销。模拟器实测系统投递后可能撤销监听，即使令牌仍然存在。断网后和离线启动时延迟重建监听。无新增权限，不读取 SSID，无常驻服务。[Android 15 起强行停止将取消待处理 Intent](https://developer.android.com/about/versions/15/behavior-changes-all#enhanced-stop-states)。
+
+接收器只负责复核开关并提交 WorkManager 唯一任务 personal-office-network-v1。任务延迟为距上次核对满 5 分钟的剩余时间加 8 秒。执行时加锁复核当前默认网络、账号、交互验证和间隔，沿用原有课表与考试核对、写入和通知流程。默认网络尚未就绪时最多退避重试三次。保留进程内监听、失败重试及约 3 小时的周期工作。
+
+另用 [WorkManager 网络约束](https://developer.android.com/reference/kotlin/androidx/work/Constraints.Builder.html) 注册独立的周期任务 personal-office-route-v1，覆盖进程已被回收且系统已释放监听的情况。周期设为 15 分钟，实际执行由系统调度。仅在适用网络上检查当前连接与上次核对时的系统网络句柄。句柄只放入本机加密教务快照，不记录网络名称。连接未变且没有等待联网时跳过，不按 15 分钟频率查询教务。

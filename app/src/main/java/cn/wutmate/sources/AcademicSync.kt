@@ -170,6 +170,58 @@ class AcademicSync(private val app:MateApp) {
     private val task="personal-office-v1"
     private val initial=CATCH_UP
     private var observer:ConnectivityManager.NetworkCallback?=null
+    // The OS can start this process solely to deliver a network event. Keep the
+    // receiver alive only until WorkManager has committed the request.
+    internal suspend fun networkAvailable(checkRoute:Boolean=false)=withContext(Dispatchers.IO){
+        val started=android.os.SystemClock.elapsedRealtime()
+        while(!gate.tryLock()){
+            if(android.os.SystemClock.elapsedRealtime()-started>=2000L)return@withContext
+            delay(50)
+        }
+        try{
+            ensureLoaded()
+            val s=current.value
+            if(!s.periodicAllowed()){
+                SchoolNetworkReceiver.listen(app,false)
+                return@withContext
+            }
+            if(checkRoute){
+                val cm=app.getSystemService(ConnectivityManager::class.java)
+                val network=cm.activeNetwork?:return@withContext
+                val caps=cm.getNetworkCapabilities(network)?:return@withContext
+                if(!caps.campusTransport() || !caps.usableForSchool())return@withContext
+                if(s.lastSchoolRoute==network.networkHandle && !s.waitingForNetwork)return@withContext
+            }
+            val work=OneTimeWorkRequestBuilder<AcademicWorker>()
+                .addTag(ARRIVAL)
+                .setInitialDelay(s.arrivalDelayMs(now()),TimeUnit.MILLISECONDS)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.SECONDS)
+                .build()
+            WorkManager.getInstance(app).enqueueUniqueWork(ARRIVAL,ExistingWorkPolicy.KEEP,work)
+                .result.get(5,TimeUnit.SECONDS)
+        }catch(e:CancellationException){throw e}
+        catch(_:Exception){ /* The periodic and live network observers remain available. */ }
+        finally{gate.unlock()}
+    }
+
+    internal suspend fun renewNetworkListener()=withContext(Dispatchers.IO){
+        gate.withLock{
+            ensureLoaded()
+            runCatching{SchoolNetworkReceiver.listen(app,current.value.periodicAllowed(),renew=true)}
+        }
+    }
+
+    // Some systems retire the PendingIntent listener shortly after delivery.
+    // A token can still exist then. Re-arm after the old delivery has drained.
+    private fun rearmOffline(){
+        app.scope.launch{
+            delay(6500L)
+            val cm=app.getSystemService(ConnectivityManager::class.java)
+            if(cm.activeNetwork?.let(cm::getNetworkCapabilities)?.campusTransport()!=true)
+                renewNetworkListener()
+        }
+    }
+
     private fun observeRoute(enabled:Boolean){
         val cm=app.getSystemService(ConnectivityManager::class.java)
         if(!enabled){
@@ -180,9 +232,16 @@ class AcademicSync(private val app:MateApp) {
                 private var last:Network?=null
                 override fun onCapabilitiesChanged(network:Network,caps:NetworkCapabilities){
                     if(!caps.usableForSchool() || !caps.campusTransport()){last=null;return}
-                    if(last!=network){last=network;catchUp(arrival=true)}
+                    if(last!=network){
+                        last=network
+                        catchUp(arrival=true)
+                        app.scope.launch{networkAvailable(checkRoute=true)}
+                    }
                 }
-                override fun onLost(network:Network){if(last==network)last=null}
+                override fun onLost(network:Network){
+                    if(last==network)last=null
+                    rearmOffline()
+                }
             }
             runCatching{cm.registerDefaultNetworkCallback(callback)}.onSuccess{observer=callback}
         }
@@ -223,7 +282,21 @@ class AcademicSync(private val app:MateApp) {
         val wm=WorkManager.getInstance(app)
         scheduleRetry(value,fromRetry)
         observeRoute(value.periodicAllowed())
-        if(!value.periodicAllowed()){wm.cancelUniqueWork(task);wm.cancelUniqueWork(initial);return}
+        runCatching{SchoolNetworkReceiver.listen(app,value.periodicAllowed())}
+        if(!value.periodicAllowed()){
+            wm.cancelUniqueWork(task)
+            wm.cancelUniqueWork(initial)
+            wm.cancelUniqueWork(ARRIVAL)
+            wm.cancelUniqueWork(WATCH)
+            return
+        }
+        // System-scheduled fallback if the process was already dead on disconnect.
+        // Only a different connection can trigger a read, not each 15-minute tick.
+        val constraints=Constraints.Builder()
+            .setRequiredNetworkRequest(SchoolNetworkReceiver.request(),NetworkType.CONNECTED).build()
+        val watch=PeriodicWorkRequestBuilder<AcademicWorker>(15,TimeUnit.MINUTES)
+            .setConstraints(constraints).addTag(WATCH).build()
+        wm.enqueueUniquePeriodicWork(WATCH,ExistingPeriodicWorkPolicy.KEEP,watch)
         val repeat=PeriodicWorkRequestBuilder<AcademicWorker>(3,TimeUnit.HOURS)
             .setInitialDelay(20,TimeUnit.MINUTES).build()
         wm.enqueueUniquePeriodicWork(task,ExistingPeriodicWorkPolicy.KEEP,repeat)
@@ -244,6 +317,7 @@ class AcademicSync(private val app:MateApp) {
             if(saved.linked && saved.auto && saved.timetableRevision<4)
                 persist(saved.copy(lastCalendarCheck=0,timetableRevision=4,retryRound=0))
             schedule(current.value)
+            if(current.value.periodicAllowed())rearmOffline()
             catchUp()
         }
     }
@@ -294,7 +368,7 @@ class AcademicSync(private val app:MateApp) {
         }
     }
 
-    suspend fun refresh(login:Boolean=false,background:Boolean=false,continued:Boolean=false,oneTap:Boolean=false,retry:Boolean=false):String=withContext(Dispatchers.IO){
+    suspend fun refresh(login:Boolean=false,background:Boolean=false,continued:Boolean=false,oneTap:Boolean=false,retry:Boolean=false,arrival:Boolean=false):String=withContext(Dispatchers.IO){
         gate.withLock {
             ensureLoaded()
             val old=current.value
@@ -302,10 +376,14 @@ class AcademicSync(private val app:MateApp) {
             if(!login && school.interactive)return@withLock "请先完成学校验证"
             val at=now()
             val cm=app.getSystemService(ConnectivityManager::class.java)
-            val route=cm.activeNetwork?.let(cm::getNetworkCapabilities)
+            val active=cm.activeNetwork
+            val route=active?.let(cm::getNetworkCapabilities)
             if(background){
                 if(!old.auto || retry && !old.retryAllowed())return@withLock "暂未到同步时间"
-                val delay=old.nextCheckDelay(at,retry || route?.campusTransport()==true,old.needsCalendarRepair(app.store.load()))
+                if(arrival && (route?.campusTransport()!=true || !route.usableForSchool()))
+                    return@withLock WAITING_ROUTE
+                val delay=if(arrival)old.arrivalCooldown(at)
+                    else old.nextCheckDelay(at,retry || route?.campusTransport()==true,old.needsCalendarRepair(app.store.load()))
                 if(delay>0 && old.lastCalendarCheck>0 && at-old.lastCalendarCheck in 0 until 30*MINUTE)
                     return@withLock "暂未到同步时间"
             }
@@ -366,6 +444,7 @@ class AcademicSync(private val app:MateApp) {
             }
             currentCoroutineContext().ensureActive()
             val checked=fresh.copy(timetableRevision=4,auto=fresh.auto || login && verified,lastCalendarCheck=at,
+                lastSchoolRoute=active?.takeIf{route.campusTransport()}?.networkHandle?:0L,
                 waitingForNetwork=false,retryRound=when{
                     login || old.term!=fresh.term || !old.hasCalendarBacklog()->0
                     retry->(old.retryRound+1).coerceAtMost(MAX_CALENDAR_RETRIES)
@@ -463,6 +542,9 @@ class AcademicSync(private val app:MateApp) {
         const val STORE_KEY="academic-snapshot-v1"
         const val RETRY="personal-office-retry-v1"
         const val CATCH_UP="personal-office-catchup"
+        const val ARRIVAL="personal-office-network-v1"
+        const val WATCH="personal-office-route-v1"
+        const val WAITING_ROUTE="等待校园网完成连接"
     }
 }
 
@@ -470,9 +552,18 @@ class AcademicWorker(context:Context,params:WorkerParameters):CoroutineWorker(co
     override suspend fun doWork():Result=try{
         val sync=applicationContext.mate.academic
         val retry=AcademicSync.RETRY in tags
-        sync.refresh(background=true,retry=retry)
-        if(retry && sync.state.value.retryAllowed() && runAttemptCount+1<MAX_CALENDAR_RETRIES)
-            Result.retry() else Result.success()
+        val arrival=AcademicSync.ARRIVAL in tags
+        if(AcademicSync.WATCH in tags){
+            sync.networkAvailable(checkRoute=true)
+            Result.success()
+        }else{
+            val outcome=sync.refresh(background=true,retry=retry,arrival=arrival)
+            when{
+                arrival && outcome==AcademicSync.WAITING_ROUTE && runAttemptCount<3->Result.retry()
+                retry && sync.state.value.retryAllowed() && runAttemptCount+1<MAX_CALENDAR_RETRIES->Result.retry()
+                else->Result.success()
+            }
+        }
     }catch(e:CancellationException){throw e}
     catch(_:Exception){if(runAttemptCount<1)Result.retry()else Result.failure()}
 }

@@ -31,6 +31,7 @@ internal fun schoolAddress(url:String,home:Boolean=false):Boolean=runCatching {
     val retainedGrades:List<SchoolGrade> = emptyList(),
     val calendarMonday:Long=0,val skippedLessons:List<String> = emptyList(),val timetableRevision:Int=0,
     val calendarWriteFailed:Boolean=false,
+    val lastSchoolRoute:Long=0L,
     val waitingForNetwork:Boolean=false,val retryRound:Int=0,val retryRows:List<String> = emptyList(),
     val importIssueKeys:Map<String,List<String>> = emptyMap(),
     @kotlinx.serialization.Transient val queryFailures:Map<String,String> = emptyMap(),

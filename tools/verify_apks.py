@@ -46,7 +46,7 @@ def check_elf(payload: bytes, abi: str) -> None:
 def check_entry_points(apk: zipfile.ZipFile, dex_files: list[str]) -> None:
     """Test the actual DEX definitions, not the R8 configuration or class-name strings."""
     expected = {f"Lcn/wutmate/{name};": "()V" for name in (
-        "MateApp", "MainActivity", "sources/Listener", "notify/AlertReceiver",
+        "MateApp", "MainActivity", "sources/Listener", "sources/SchoolNetworkReceiver", "notify/AlertReceiver",
         "widgets/TodayWidget", "widgets/NextWidget", "widgets/TasksWidget",
         "widgets/ExamWidget", "widgets/BriefWidget",
     )}
@@ -98,8 +98,8 @@ def verify(path: Path, debug: bool) -> str:
                             "launchable-activity:", "application-debuggable", "application-label:")):
             print(line)
     require(f"package: name='{app_id}'" in meta, "Wrong application id")
-    version = "1.12.0-debug" if debug else "1.12.0"
-    require(f"versionCode='14' versionName='{version}'" in meta, "Wrong application version")
+    version = "1.13.0-debug" if debug else "1.13.0"
+    require(f"versionCode='15' versionName='{version}'" in meta, "Wrong application version")
     require("android.permission.READ_CALENDAR" in meta and "android.permission.WRITE_CALENDAR" not in meta,
             "Calendar permission must be read-only")
     require(("application-debuggable" in meta) == debug, "Wrong debuggable flag")

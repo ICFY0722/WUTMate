@@ -5,6 +5,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AcademicCalendarTest {
+    @Test fun healthyAccountCanCheckAgainOnWifiBeforePeriodicPoll(){
+        val s=first.copy(lastCalendarCheck=10L)
+        assertFalse(s.hasCalendarBacklog())
+        assertTrue(s.nextCheckDelay(10L+6*MINUTE,arrival=true)>0)
+        assertEquals(8000L,s.arrivalDelayMs(10L+6*MINUTE))
+    }
+
+    @Test fun reconnectBurstWaitsForTheRemainingCooldown(){
+        val s=first.copy(lastCalendarCheck=10L)
+        assertEquals(5*MINUTE+8000L,s.arrivalDelayMs(10L))
+        assertEquals(MINUTE+8000L,s.arrivalDelayMs(10L+4*MINUTE))
+        assertEquals(0L,s.arrivalCooldown(10L+5*MINUTE))
+        assertEquals(8000L,s.arrivalDelayMs(9L))
+        assertEquals(8000L,AcademicSnapshot().arrivalDelayMs(10L))
+    }
+
     private val day=parseDay("2026-09-07")!!
     private val a=Course(id="jw_a",name="实验",onDay=day,place="南楼")
     private val b=Course(id="jw_b",name="实验",onDay=day+80,exam=true,place="一楼")

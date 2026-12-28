@@ -8,6 +8,63 @@ import time
 from test_device import Device, require
 
 
+def offline(lab: Device) -> None:
+    for _ in range(25):
+        if "Wifi is disabled" in lab.shell("cmd wifi status") and re.search(
+                r"(?im)^\s*active default network:\s*(none|null)\s*$", lab.shell("dumpsys connectivity")):
+            lab.verify()
+            return
+        time.sleep(1)
+    raise RuntimeError("Wait for offline lab")
+
+
+def cold_arrival(lab: Device) -> None:
+    offline(lab)
+    lab.run(["ColdArrivalTest#arm"], "-e wifiLab WUT17")
+    try:
+        # Instrumentation tears down its target. Start the normal app once while
+        # offline, then evict its background process without force-stopping it.
+        lab.shell("am start -W -n cn.wutmate.debug/cn.wutmate.MainActivity")
+        time.sleep(3)
+        lab.shell("input keyevent KEYCODE_HOME")
+        pid = "pidof cn.wutmate.debug || true"
+        for cycle in (1, 2):
+            # Let Android retire the previous broadcast before verifying re-arm.
+            time.sleep(9)
+            require(bool(lab.shell(pid)), "Expected live debug process")
+            for _ in range(12):
+                lab.shell("am kill --user current cn.wutmate.debug")
+                time.sleep(1)
+                if not lab.shell(pid):
+                    break
+            time.sleep(2)
+            lab.verify()
+            require(not lab.shell(pid), "Lab process still active before Wi-Fi")
+            print("Confirmed process absent before Wi-Fi", cycle, flush=True)
+            lab.shell("svc wifi enable")
+            for attempt in range(35):
+                connected = 'Wifi is connected to "AndroidWifi"' in lab.shell("cmd wifi status")
+                if connected and lab.shell(pid):
+                    break
+                # Android may suppress auto-join after several short connections.
+                # Connect the emulator network only, with no app command.
+                if not connected and attempt in (4, 15):
+                    lab.shell("cmd wifi connect-network AndroidWifi open")
+                time.sleep(1)
+            else:
+                require(connected, "Virtual Wi-Fi did not connect")
+                raise RuntimeError("Expected a process wake on virtual Wi-Fi")
+            print("Confirmed background wake", cycle, flush=True)
+            time.sleep(7)
+            lab.shell("svc wifi disable")
+            offline(lab)
+    finally:
+        lab.shell("svc wifi disable")
+        offline(lab)
+        lab.run(["ColdArrivalTest#verifyAndClear"], "-e wifiLab WUT17")
+    print("PASS background process wake and persisted unique academic work", flush=True)
+
+
 def verify(lab: Device) -> None:
     lab.verify()
     require(lab.api == 37, "Use WUT17")
@@ -41,6 +98,7 @@ def verify(lab: Device) -> None:
                 time.sleep(1)
             lab.verify()
         lab.run(["CampusArrivalTest"], "-e wifiLab WUT17")
+        cold_arrival(lab)
     finally:
         require("WUT17" in lab.adb("emu", "avd", "name").splitlines(), "Wrong lab")
         require(lab.shell("getprop ro.hardware") == "ranchu", "Unexpected hardware")

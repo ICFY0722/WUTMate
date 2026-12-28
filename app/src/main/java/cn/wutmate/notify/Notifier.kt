@@ -256,7 +256,12 @@ class AlertReceiver:BroadcastReceiver() {
         val pending=goAsync()
         val app=context.mate
         app.scope.launch {
-            try {app.notifier.handle(intent);cn.wutmate.widgets.Widgets.request(app)}
+            try {
+                if(intent.action==Intent.ACTION_BOOT_COMPLETED || intent.action==Intent.ACTION_MY_PACKAGE_REPLACED)
+                    app.academic.renewNetworkListener()
+                app.notifier.handle(intent)
+                cn.wutmate.widgets.Widgets.request(app)
+            }
             catch(_:Exception){ runCatching { app.store.update{it.issue("提醒处理未成功，等待重新调度")} } }
             finally {pending.finish()}
         }

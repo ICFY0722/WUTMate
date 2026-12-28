@@ -194,7 +194,7 @@ internal suspend fun Hub.showOfficeImport(){
                     }else Action(if(s.expired)"重新登录" else "登录学校账号",R.drawable.ic_shield_check,Modifier.fillMaxWidth()){login()}
                 }else{
                     Lead(s.term+" 学期")
-                    Toggle("自动同步教务",s.auto,"约每 3 小时逐项核对，自动补齐漏导的课程和考试。保留手动修改、删除和撤销。系统省电时可能延后。"){v->
+                    Toggle("自动同步教务",s.auto,"连上校园网后自动核对课表和考试，平时约每 3 小时同步。从最近任务划掉应用后仍可触发。系统省电可能延后，强行停止后需重新打开。"){v->
                         u.work{sync.automatic(v)}
                     }
                     if(s.periodicAllowed() && s.hasCalendarBacklog()){
