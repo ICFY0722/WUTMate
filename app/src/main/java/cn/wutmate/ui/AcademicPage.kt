@@ -44,11 +44,30 @@ internal suspend fun Hub.showOfficeImport(){
     ProtectSchool(u,r)
     val sync=u.app.academic
     val s=sync.state.collectAsState().value
+    val report=s.gradeReport
+    var term by remember{mutableStateOf<String?>(null)}
+    var firstPass by remember{mutableStateOf(false)}
+    val selected=term?.takeIf{it in report.terms}
+    val summary=remember(report,selected,firstPass){report.summary(selected,firstPass)}
+    if(r.id=="stats"){
+        PageList("成绩统计",u::back){
+            if(s.gradeTime==0L || s.grades.isEmpty())item{Sheet{Body("还没有可统计的成绩。教务同步后会自动计算。")}}
+            else{
+                item{
+                    Note("上次成功  "+timestamp(s.gradeTime))
+                    if(s.expired || s.attempt!=s.gradeTime)Note("以下为上次保存的结果",color=colors.tertiary)
+                }
+                gradeSections(report,summary,selected,firstPass,{term=it},{firstPass=it})
+            }
+        }
+        return
+    }
     if(r.id=="grades"){
         val hidden=u.d.options.lock || u.d.options.hideContent ||
             u.d.reminders.defaults[Channel.IMPORTANT]?.privateText==true
         var revealed by remember{mutableStateOf(false)}
         PageList("出分记录",u::back){
+            if(s.grades.isNotEmpty())item{LinkButton("查看成绩统计"){u.open(Dest.ACADEMIC,id="stats")}}
             if(s.gradeHistory.isEmpty())item{Sheet{Body("暂无新成绩。首次查询只保存已有成绩，之后会记录新出分和成绩更正。")}}
             else if(hidden && !revealed)item{
                 Sheet{Action("显示出分记录",R.drawable.ic_shield_check){revealed=true}}
@@ -202,6 +221,7 @@ internal suspend fun Hub.showOfficeImport(){
                     Wrap{
                         LinkButton("查看变动记录"){u.open(Dest.ACADEMIC,id="changes")}
                         LinkButton("查看出分记录"){u.open(Dest.ACADEMIC,id="grades")}
+                        LinkButton("成绩统计"){u.open(Dest.ACADEMIC,id="stats")}
                     }
                 }
                 if(s.mayEnroll() || enrolled){
@@ -284,13 +304,7 @@ internal suspend fun Hub.showOfficeImport(){
                 item{Heading("时间待定或需核对")}
                 items(s.unscheduled){item->Sheet{Body(item)}}
             }
-            if(tab==2 && reveal)items(s.grades){g->
-                Sheet {
-                    Lead(g.name)
-                    Title(g.result,color=colors.primary)
-                    Note(listOf(g.term,g.retake,g.kind,if(g.credit.isBlank())"" else "${g.credit} 学分").filter{it.isNotBlank()}.joinToString(" · "))
-                }
-            }
+            if(tab==2 && reveal)gradeSections(report,summary,selected,firstPass,{term=it},{firstPass=it})
             items(rows,key={it.id}){c->
                 Sheet{
                     Lead(c.name)

@@ -16,7 +16,7 @@ internal fun schoolAddress(url:String,home:Boolean=false):Boolean=runCatching {
 }.getOrDefault(false)
 
 @Serializable data class SchoolGrade(val name:String,val result:String,val credit:String,val term:String,val kind:String,
-    val code:String="",val retake:String="")
+    val code:String="",val retake:String="",val subject:String="",val termOrder:String="")
 @Serializable data class AcademicSnapshot(
     val owner:String="",val auto:Boolean=false,val expired:Boolean=false,val attempt:Long=0,val issue:String="",
     val term:String="",val lessons:List<Course> = emptyList(),val exams:List<Course> = emptyList(),
@@ -30,6 +30,7 @@ internal fun schoolAddress(url:String,home:Boolean=false):Boolean=runCatching {
     val gradeAlerts:Boolean=true,val gradeHistory:List<GradeUpdate> = emptyList(),
     val retainedGrades:List<SchoolGrade> = emptyList()
 ) {
+    @kotlinx.serialization.Transient internal val gradeReport=GradeReport(grades)
     val linked get()=owner.isNotEmpty()
     fun status()=when{
         expired && canRecover()->"等待恢复教务登录"
@@ -179,7 +180,9 @@ private suspend fun OfficeCall.grades():List<SchoolGrade> {
         for(r in rows)grades+=SchoolGrade(r.required("KCM"),r.field("ZCJ",30).ifBlank{"待发布"},
             r.field("XF",12),r.field("XNXQDM_DISPLAY").ifBlank{r.field("XNXQDM")},r.field("KCXZDM_DISPLAY"),
             r.field("XSKCH").takeUnless{it.isBlank() || it=="-"}?.let{stableHash(it)}?:r.courseKey(),
-            r.field("CXCKDM_DISPLAY").takeUnless{it=="-"}.orEmpty())
+            r.field("CXCKDM_DISPLAY").takeUnless{it=="-"}.orEmpty(),
+            r.field("KCH").takeUnless{it.isBlank() || it=="-"}?.let{stableHash(it)}.orEmpty(),
+            r.field("XNXQDM"))
         if(grades.size==expected)return grades
         require(rows.isNotEmpty() && grades.size<expected)
     }

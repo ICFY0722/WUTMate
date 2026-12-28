@@ -286,6 +286,42 @@ class UserFlowsTest {
             assertEquals(s.exams,app.store.state.value!!.courses)
         }finally{runBlocking{app.academic.clear()}}
     }
+    @Test fun gradeStatisticsFollowSemesterAndFreshResults(){
+        val key=cn.wutmate.sources.AcademicSync.STORE_KEY
+        val vault=cn.wutmate.data.Vault(app)
+        check(!vault.contains(key))
+        val at=now()
+        val a=SchoolGrade("课程甲","90","3","2026-2027-1","必修","A")
+        val b=SchoolGrade("课程乙","70","1","2026-2027-2","必修","B")
+        fun install(second:SchoolGrade){
+            val s=AcademicSnapshot(owner="fixture",term=b.term,gradeTime=at,attempt=at,grades=listOf(a,second))
+            vault.set(key,kotlinx.serialization.json.Json.encodeToString(AcademicSnapshot.serializer(),s))
+            runBlocking{app.academic.start()}
+            ui.waitForIdle()
+        }
+        try{
+            install(b)
+            ui.runOnIdle{hub.open(Dest.ACADEMIC,id="stats")}
+            waitFor("成绩统计")
+            waitFor("3.50")
+            waitFor("85.00")
+            waitFor("4")
+            assertTrue(ui.runOnIdle{hub.containsSecret})
+            tap("2026-2027-2")
+            waitFor("2.00")
+            waitFor("70.00")
+            waitFor("1")
+            ui.onNodeWithText("课程甲").assertDoesNotExist()
+            install(b.copy(result="88"))
+            waitFor("3.80")
+            waitFor("88.00")
+            tap("全部学期")
+            waitFor("3.95")
+            waitFor("89.50")
+            back()
+        }finally{runBlocking{app.academic.clear()}}
+    }
+
     @Test fun gradeNotificationOpensProtectedResultsAndCanBeDisabled(){
         val key=cn.wutmate.sources.AcademicSync.STORE_KEY
         val vault=cn.wutmate.data.Vault(app)
