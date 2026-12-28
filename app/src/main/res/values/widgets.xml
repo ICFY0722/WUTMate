@@ -1,0 +1,12 @@
+<resources>
+    <string name="tile_today">今日课表</string>
+    <string name="tile_today_desc">查看今天尚未结束的课与考试</string>
+    <string name="tile_next">下一节课</string>
+    <string name="tile_next_desc">下一节课的时间、地点与老师</string>
+    <string name="tile_tasks">今日待办</string>
+    <string name="tile_tasks_desc">今日未完成和待安排的任务</string>
+    <string name="tile_exam">考试倒计时</string>
+    <string name="tile_exam_desc">最近一场考试的日期与剩余天数</string>
+    <string name="tile_brief">每日简报</string>
+    <string name="tile_brief_desc">今日课程、重要消息和待办概览</string>
+</resources>

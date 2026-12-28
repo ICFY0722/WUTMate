@@ -1,0 +1,8 @@
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:initialLayout="@layout/mate_widget" android:previewLayout="@layout/mate_widget"
+    android:description="@string/tile_today_desc"
+    android:minWidth="205dp" android:minHeight="116dp"
+    android:minResizeWidth="138dp" android:minResizeHeight="102dp"
+    android:targetCellWidth="3" android:targetCellHeight="2"
+    android:resizeMode="horizontal|vertical" android:widgetCategory="home_screen"
+    android:updatePeriodMillis="1800000" />

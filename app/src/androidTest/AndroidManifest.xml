@@ -1,0 +1,12 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+    <application>
+        <receiver android:name="cn.wutmate.CalendarFixture" android:permission="android.permission.DUMP"
+            android:exported="true" />
+        <!-- Test APK only. No broad implicit intents, shell-only and emulator-only. -->
+        <receiver android:name="cn.wutmate.NotificationFixture" android:permission="android.permission.DUMP"
+            android:exported="true" />
+    </application>
+</manifest>

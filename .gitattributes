@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.bat text eol=crlf
+*.jar binary
+*.png binary
+*.webp binary
+*.zip binary
+*.so binary
+# Keep upstream license notices byte-for-byte as distributed.
+app/src/main/assets/licenses/*.txt -text -whitespace

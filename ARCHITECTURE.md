@@ -1,0 +1,96 @@
+# 技术决策
+
+## 目标环境
+
+Windows 11 家庭版中文 26300，ROG Strix G16 G614PR，Ryzen 9 8940HX 32 逻辑处理器，约 15.2 GiB 可见内存，RTX 5070 Ti Laptop。已找到 Zulu JDK 21.0.9、Docker CLI 和 Ollama 0.40.18 客户端。开始时 Ollama 服务未响应，ADB 未连接任何真机。WHPX 加速检查为可用。系统盘空间有限，单独放置 SDK、AVD 和 Gradle 用户目录，不修改全局环境。手机型号、内存和厂商限制必须在设备上检测。
+
+## 应用分层
+
+一个 app 模块按职责分包。纯 Kotlin 领域层计算学期、课程冲突、中文时间、消息归类、提醒和离线回答。Android 基础设施层承担 SQLite、Keystore、通知、WorkManager、AlarmManager 和文件选择。Compose 只消费不可变快照和状态流。持久化写入在后台事务内完成，成功后才发布状态。用 SQLiteOpenHelper 直接管理表、索引和全文检索，不要求数据库注解处理器。WUT 校园时间以北京时间为准。
+
+只给来源适配器最小权限。外部数据经清洗、去重与证据校验，消息保留原文。模型层按统一接口切换，外部模型输出无操作权限。离线规则优先，不把应用运行绑定到 PC。默认不开云、监听、网页同步或自动下载。独立签名与包名隔离开发和正式测试。
+
+## 选型依据
+
+- [Android 17 SDK](https://developer.android.com/about/versions/17/setup-sdk) 与 [AGP 9.2 兼容表](https://developer.android.com/build/releases/agp-9-2-0-release-notes)。compileSdk 与 targetSdk 37，AGP 9.2.1，Kotlin 内置 2.2.10，Gradle 9.4.1，minSdk 28，目标为 ARM64 手机和 x86_64 模拟器。
+- [Compose BOM](https://developer.android.com/develop/ui/compose/bom/bom-mapping)、[WorkManager](https://developer.android.com/jetpack/androidx/releases/work)、[闹钟调度](https://developer.android.com/develop/background-work/services/alarms/schedule)、[通知监听](https://developer.android.com/reference/android/service/notification/NotificationListenerService)。
+- [llama.cpp Android](https://github.com/ggml-org/llama.cpp/blob/master/docs/android.md) 可在本机直接加载 GGUF，选用 NDK + CPU。对比 [MLC](https://llm.mlc.ai/docs/deploy/android.html) 需适配编译的模型库，[LiteRT-LM](https://ai.google.dev/edge/litert-lm/overview) 需要相应模型格式，本版优先统一 GGUF 导入路径。未在目标手机上实测这些方案间的性能差异。
+- 截图与 PDF 考虑中文及离线隐私，选择 [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) 小型文字检测与识别模型和 [ONNX Runtime](https://onnxruntime.ai/docs/tutorials/mobile/) CPU，不调用云 OCR。模型来源与许可见应用 assets/licenses。
+
+## 关键实现
+
+- domain 下的 Agenda、Alerts、ChineseTime、Analysis、Assistant、Sources、Campus、Mail、Backups 和 WidgetCards 只依赖 JVM。Android 层包含 data/Store、data/Vault、notify、sources、widgets、io 和 ai。ui/Hub 保存导航和异步任务，ui/Root 承载主界面。没有用户行为统计 SDK。
+- [Android 密码学建议](https://developer.android.com/privacy-and-security/cryptography)下使用 Keystore 的 AES-GCM 保护接口与邮箱凭据。可迁移的备份使用独立密码、随机参数和版本头鉴别，恢复不能引入来源权限、模型地址或执行指令。SQLite 在应用沙盒中保存，应用锁负责界面访问，不等同于给整个数据库单独上锁。
+- 公开栏目和邮件共享 CampusSource 和输入归档路径，站点限制见 docs/CHANNELS.md。定期联网、维护和受电量限制的复核使用 WorkManager；提醒独立使用 AlarmManager。用标准 [桌面组件](https://developer.android.com/develop/ui/views/appwidgets) 跟随数据变更与系统定时刷新，支持横纵缩放。
+- 本机模型仅通过 JNI 字节数组传递输入和结果，串行推理、空闲释放，导入文件在应用私有目录。接口模式使用 OkHttp，绑定服务商和地址，禁止重定向与外部不安全传输。[Android 17 局域网权限](https://developer.android.com/privacy-and-security/local-network-permission)仅在本机模型之外的局域网 Ollama 路径需要。说明见 docs/MODELS.md。
+
+## 签名版可运行性
+
+调试版与签名版使用不同的包名和数据目录。Release 启用 R8 和资源压缩。WorkManager 用反射创建其内部 Room 数据库，应用自身仍使用 SQLiteOpenHelper。[AGP 9 严格完整模式](https://developer.android.com/topic/performance/app-optimization/add-keep-rules)下仅保留类型并不会保留无参构造器。在 app/proguard-rules.pro 中显式保护 WorkDatabase_Impl 的无参构造、JNI 入口与 ONNX Runtime 接口。tools/verify_apks.py 直接检查压缩后 DEX 内的公开构造器；tools/check_release_start.py 在专用模拟器上核对安装、启动、内容渲染和前台存活。仍须从真实界面测试签名版文件导入、原生模型和通知。
+
+MainActivity 使用 FragmentActivity 承载系统身份验证。显式依赖 [AndroidX Fragment 1.8.9](https://developer.android.com/jetpack/androidx/releases/fragment#1.8.9)，避免仅由 biometric 1.1.0 传递旧版 1.2.5，后者会拒绝 ActivityResultRegistry 发出的请求码。选取图片、文件、音频、保存备份和请求权限都走系统 Activity Result，设备缺少对应页面或策略拒绝时显示原因。
+
+## 模型文件和网络中断
+
+- 导入、下载前在 IO 线程查询 [StorageManager 可分配空间](https://developer.android.com/reference/android/os/storage/StorageManager#getAllocatableBytes(java.util.UUID)) 与 [StatFs 当前空闲空间](https://developer.android.com/reference/android/os/StatFs#getAvailableBytes())，取较小值，另留 200 MiB。写入中继续核对剩余空间，应用不主动请求系统清理其他缓存。
+- 官方文件按目录中固定的长度与 SHA-256 验证。每个任务记录 WorkManager 请求 ID。暂停与删除会先核对任务，停止网络和流写入。新任务不会采用旧任务的完成回调。文件被改名而数据库尚未落盘时，下次执行先校验成品。队列缺失时保留片段并显示暂停，避免自行重启下载。支持自选 GGUF，文件头检查只识别格式，不能替代可信文件来源。
+- 分段响应要验证起止和完整长度。返回整份文件时从头写入，文件完整后先验摘要再公布。io/HttpCalls 负责在协程取消时结束 OkHttp 请求。接口权限与预算在同一数据事务中核验，用户撤销授权会中止等待及后续重试。已发送的数据无法收回，超时和不确定的计费保留预估扣减。
+
+## 应用锁的生命周期
+
+开启与关闭都调用系统身份验证。锁定时只渲染验证页，延后处理分享和通知跳转，后台切换立即关闭访问并在页面恢复到 RESUMED 后启动验证。ViewModel 只暂存请求类型，避免旋转屏幕时保留旧窗口引用。用户取消后可手动重试。锁定选项开启期间遮蔽组件及通知，禁用通知里的直接完成动作并为窗口设置 FLAG_SECURE。应用锁控制界面访问，数据库依靠系统应用沙箱，导出的备份另用独立密码保护。
+
+## 消息与大记录的一致性
+
+- 原文始终保留在 Notice 和 Origin 中。工作序号、课程别名仅用于匹配，来源或课程冲突时保留未关联记录。确认状态独立于规则和模型判断。人工核对后停止自动复核，已开始的模型推理提交前对照原文、采集状态和核对时间。
+- 消息清理同时更新课表和修订内的来源引用。保留仍然有效的课表内容及其可撤销性。恢复只覆盖预览时核对过的内容，数据变化后重新选择备份。费用统计与设备应用锁不随备份转移。
+- SQLite 按记录类别保存 JSON。查询把超过 512 KiB 的内容改为仅返回长度和行号，按 128 KiB 读取二进制片段，合并后再解码 UTF-8，防止截断汉字或跨平面字符。批量删除按 300 个标识分组，整类清空时一次清除该类索引。此变更不修改数据库版本。
+
+## 文件导入的边界
+
+- 系统只接受用户选中的 content URI。Documents 在独立线程串行处理输入流，临时文件限制为 36 MiB，退出时清理。Android 9 自动测试用内存流覆盖同一读取路径，Android 17 还通过 MediaStore 下载集合及系统选择器走查。
+- Sheets 按 ZIP 内指定成员和 XML 事件读取 XLSX、ODS，不向磁盘展开目录，不执行宏、公式或外部引用。只读取已有结果，缺少结果标待核。LegacySheet 读取首张旧版表格的常用数字、标签及共享字符串。SheetRows 保留列号、在展开字符串时限制预览、提示检查多表和超限结果。用户仍须在导入页确认。
+- Excel 工作簿中的日期依据文件的 1900 或 1904 设置转换，按课表列名区分教室号、日期和时间。格式依据见 [Excel 日期系统](https://support.microsoft.com/zh-cn/excel/date-systems-in-excel) 和 [工作簿属性](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.workbookproperties.date1904?view=openxml-3.0.1)。
+- 旧格式参照微软的 [记录编号](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/43684742-8fcd-4fcd-92df-157d8d7241f9)、[日期标识](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/4a5e900a-0eb0-4355-8fc1-81aab8f46e8b)、[连续数字单元格](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/d125fec1-fc58-4e11-8e87-762a762e0a3b)及[文本延续记录](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/173d9f51-e5d3-43da-8de2-be7f22e119b9)。
+
+## 周期待办与提醒回执
+
+- 新周期记录追加在原有 Todo 的可选 cycles 字段，保留原 previousDue 和 completions。缺字段按空表读取。逐轮保存下个截止日、原定月日、子任务标题顺序摘要及已勾选下标，最多 500 轮。备份校验同时检查周期数据。普通记录和数据库版本保持不变。
+- 固定时刻和创建时提醒的回执独立于截止时间。轮转后，只有晚于上次完成时间的提醒基准才生效。用户明确忽略或稍后提醒的动作同时关联原始提醒组及固定时刻，不因改期而重发。
+- 通知操作绑定当前提醒依据，在数据库写入队列中核对原回执、忽略状态和绑定信息。过期操作不会修改待办。按类别或单项更新通知设置会撤回相应旧通知，不覆盖 Android 系统渠道设置。
+
+## 自动收取与校内访问
+
+- `domain/Campus.kt` 固定每个栏目、解析规则与文章路径。来源由学校公开的[服务目录](https://www.whut.edu.cn/ksfw/xs/)与[组织机构](https://www.whut.edu.cn/xuexiaogaikuang/zzjg/)核实。对外只读，不带身份信息。禁止自由跳转、地址参数、任意主机、登录页和附件。HTTP 仅为明确列出的学校入口及另行配置的局域网模型使用。HTTPS 失败后没有自动降级。
+- `domain/CampusReader` 按列表显示日期解析记录，最多检查三页，解析器只理解指定翻页标记。近期每轮每源最多尝试六份正文，超出额度的后续补收。原先只有标题的老订阅需扩权后才允许读取正文。网页摘录不进入后台模型分析，也不自动落入待办或课表。
+- 公开列表中有指向综合信息网的通知。仅保留可验证的校内链接及公开标题。另行订阅校内来源后才会由综合信息网适配器请求同源正文。补收匹配本机收取凭据、原始来源授权、链接和七天窗口。按来源和网页地址合并证据，避免重复；已核对结果保持原样。
+- `sources/Jobs` 注册 [WorkManager](https://developer.android.com/develop/background-work/background-tasks/persistent/getting-started/define-work) 和[网络回调](https://developer.android.com/develop/connectivity/network-ops/reading-network-state)。负责网络恢复和到期检查。公开栏目和邮箱的成功同步保持配置间隔。工作线程请求前、写入前重新核对授权，网页按主机串行、总并发上限三。学校综合信息网要求可用的无线、以太网或 VPN 路由，Android 17 起核对本地网络权限，不读取 Wi-Fi 名称或设备位置。
+
+- 默认网络切换到可用的 Wi-Fi、以太网或 VPN 后，若综合信息网已订阅且具有本地网络权限，单独排入 campus-arrival-v1。首次注册时已有网络仅为失败、未完整或有正文待重试的校内来源补排。保留至少 8 秒的连接稳定时间，距前次尝试不足两分钟时等到满两分钟。连续切换合并到一份任务。任务在持有主机锁后复核订阅标识、权限、路由和前次收取时间。暂停校内订阅取消该任务，其他公开订阅可继续。
+- 运行时网络回调依赖进程存活。应用未运行时由周期工作检查到期状态，Android 省电、休眠和强制停止可能延迟或阻止任务。不采集 SSID，不据此断言用户处于校园内。校内页面仍要由学校网络放行且通过内容校验。
+
+## 掌上吾理课表和提醒
+
+- `sources/IwutBridge` 通过[系统日历提供器](https://developer.android.com/identity/providers/calendar-provider)查找类型为 LOCAL、账户与所有者均为 iwut.tokenteam.dev、内部名称为 iwut_schedule 的日历。仅授予 READ_CALENDAR 时才可查询。测试 APK 用独立 UID 生成受控事件，调试版和签名版都不要求 WRITE_CALENDAR。
+- `domain/Iwut` 使用上海时区处理今天起 183 天的实例。只取名称、日期、起止时刻、地点及首行教师字段。忽略全天、取消、跨天和不完整事件。稳定的课次标识用于去重。仅原样保留的本来源课程可出现在消失建议，空结果或解析缺失不建议移除。核对时重新检查预览和当前课程，确认后与其他修订共用事务和撤销机制。
+- 续查由单独的本机任务负责，不要求网络。权限或应用内开关关闭后清除未应用预览，授权状态不写入可迁移备份。通知路径使用独立白名单与系统授权，只处理原应用支持的课程和考试提醒等非聊天事件。识别为新成绩的标题直接转成通用提示，跳过详情正文。上游资料见[第三方说明](docs/THIRD_PARTY.md)。
+
+## 学校账号与教务查询
+
+- `ui/AcademicPage` 提供知情确认与学校登录窗口。仅允许校方统一认证及本科教务两个 HTTPS 主机，不接收来自 Intent 的登录地址。禁止文件和内容协议、混合内容、第三方 Cookie 及本地脚本桥。首次手动登录由 WebView 和学校完成，应用不从学校页面提取密码。密码自动登录使用单独授权和独立的 WebView。教务和登录窗口均使用屏幕保护。系统 WebView 由设备提供，校方可能要求额外认证。
+- `domain/Academic` 仅定义本人教务查询所需的固定 JSON 接口和字段。读取本人身份后绑定学号摘要，课程参数来自当前会话，不提供输入他人学号的能力。不切换角色，不处理登录后 HTML。读取结束再次核对账号及学期，发生变化则整批放弃。课表周次对应位由学期首周换算，时刻使用本机节次。考试日期无法确认时保留在待核对列表中，不创建虚构时间。
+- `sources/AcademicSync` 仅使用本应用 WebView 在当前教务 HTTPS 地址上有效的会话。使用系统证书校验，禁用 HTTP 跳转、正文日志和自动重试。每次请求限时 16 秒、响应限 150 万字节，整轮限时 125 秒。使用互斥锁串行处理后台、手动刷新、暂停、确认和退出。教务会话过期时，按自动恢复开关尝试校方单点登录，需要本人确认时停止周期工作。3 小时周期由 WorkManager 调度，系统可延迟。已授权密码自动登录的用户可在统一认证过期后重新登录。
+- 用 Vault 在本机加密保存独立的查询快照，包含各分项最后成功时间、课程、考试、成绩及账号摘要。仅用户确认后的日程进入主库和常规日历导出。加密备份不含会话或教务快照。退出、移除本机授权、从备份恢复均清除查询缓存和应用内学校会话。网络错误或不完整的成绩分页保留上次结果。新学期不沿用上一学期的课程和考试预览。独立的校内订阅不使用教务会话。
+
+## 自动恢复教务登录
+
+- `domain/OfficeRecovery.kt` 负责授权范围、一次重试、状态兼容及冷却。仅对已绑定本人的非交互刷新启用。1.2.0 旧缓存中已知的普通过期状态可以重试，因身份变化或密钥不可用而停用的账号不能自动重试。首次登录仍由本人完成。手动登录与普通查询不会递归发起恢复。
+- 采用 [CAS gateway](https://apereo.github.io/cas/development/protocol/CAS-Protocol-Specification.html) 非交互方式。只访问固定的统一认证入口及经严格校验的本科教务回跳，分别使用本应用 WebView 中各地址匹配的 Cookie。禁用自动跟随跳转。无票据、异常域名、错误路径、额外参数或要求交互时停止。此步骤不使用密码。临时返回地址不写入持久层或日志。
+- 只有在学号摘要与原绑定匹配且读完后学号和学期仍一致时才更新。若分项需要独立确认，仍保留能通过最终身份核对的结果。自动恢复时间随加密快照保存，退出时清除。网络异常不触发循环重试。
+- 登录窗口使用 [Android WebView 自动填充](https://developer.android.com/reference/android/webkit/WebView) 和 [AutofillManager](https://developer.android.com/reference/android/view/autofill/AutofillManager)。填充选择与系统记录由用户和系统服务控制，系统管理器未启用时提供设置入口。
+
+## 选择性保存统一认证密码
+
+- 首次手动登录并比对教务身份后，用户可单独开启密码自动登录。学号和密码不写入 AcademicSnapshot。SchoolGrant 通过单独的 Vault 项存储，使用 Android Keystore 密钥与 AES-GCM，绑定用途。应用不会从登录页获取已有密码。此项授权允许后台解密，不能防御已控制应用进程或手机的攻击者。
+- 仅在教务读取失效且单点登录未恢复后，才使用 SchoolSignIn。限制 HTTPS 主机和登录页完整地址，检查密码输入框、学号、提交按钮和表单目标。WebView 通过限定目标源的一次消息端口传递输入，密码不拼接进脚本。不会注册原生 JavaScript 接口。学校页面及其脚本是受信任的接收方。版本变更、加载失败和没有 WebView 时保留手动入口。
+- 发出输入前同步落盘待确认状态，防止多次尝试。仅在重新核实本人教务身份后解除。识别到验证码时不读取短信，在进程内短暂保留页面供本人继续验证。通知不含个人字段。用户关闭授权、退出或清除时删除加密记录。连接校园网的通知订阅与此权限独立。

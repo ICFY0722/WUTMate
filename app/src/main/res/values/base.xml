@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">理小伴</string>
+    <style name="Theme.WutMate" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F3F7FC</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>

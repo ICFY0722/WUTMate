@@ -1,0 +1,265 @@
+package cn.wutmate.sources
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.webkit.CookieManager
+import android.webkit.WebStorage
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import cn.wutmate.MateApp
+import cn.wutmate.data.Vault
+import cn.wutmate.domain.*
+import cn.wutmate.io.readCancellable
+import cn.wutmate.mate
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.*
+import okhttp3.FormBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+
+/** Uses only this app's WebView cookie store, scoped to the HTTPS request URL.
+ * No exported cookies, form inspection, password storage or automatic redirects. */
+private class PersonalOffice(private val jar:CookieManager) {
+    private val http=OkHttpClient.Builder().callTimeout(16,TimeUnit.SECONDS).followRedirects(false)
+        .followSslRedirects(false).retryOnConnectionFailure(false).build()
+    suspend fun recover():Boolean=passiveOfficeSession {url->
+        // The cookie store supplies only cookies matching this exact school URL.
+        // Never forward an authentication-host header to the academic service.
+        val cookies=jar.getCookie(url)
+        if(url==PASSIVE_LOGIN && cookies.isNullOrBlank())return@passiveOfficeSession GatewayStep(401)
+        val request=Request.Builder().url(url).header("Cache-Control","no-store")
+        if(!cookies.isNullOrBlank())request.header("Cookie",cookies)
+        http.newCall(request.build()).readCancellable{res->
+            if(res.code in 200..399)res.headers("Set-Cookie").forEach{jar.setCookie(url,it)}
+            GatewayStep(res.code,res.header("Location"))
+        }
+    }
+    suspend fun read(api:OfficeApi,fields:Map<String,String>):JsonObject {
+        val url=api.url
+        val session=jar.getCookie(url)?.takeIf{it.isNotBlank()}?:throw OfficeExpired()
+        val req=Request.Builder().url(url).header("Cookie",session)
+            .header("Accept","application/json").header("Cache-Control","no-store")
+            .header("X-Requested-With","XMLHttpRequest")
+        if(api==OfficeApi.SELF)req.header("Fetch-Api","true")
+        else req.post(FormBody.Builder().apply{fields.forEach{(k,v)->add(k,v)}}.build())
+        return http.newCall(req.build()).readCancellable {response->
+            if(response.code==401 || response.isRedirect)throw OfficeExpired()
+            if(!response.isSuccessful)throw IOException()
+            val body=response.body?:throw IOException()
+            if(body.contentType()?.subtype=="html")throw OfficeExpired()
+            require(body.contentLength()<=1_500_000 && !body.source().request(1_500_001))
+            val text=body.string().trimStart()
+            if(text.startsWith("<"))throw OfficeExpired()
+            require(text.startsWith("{"))
+            val obj=Json.parseToJsonElement(text).jsonObject
+            response.headers("Set-Cookie").forEach {jar.setCookie(url,it)}
+            obj
+        }
+    }
+}
+
+class AcademicSync(private val app:MateApp) {
+    private val gate=Mutex()
+    private val vault=Vault(app)
+    internal val school=SchoolSignIn(app)
+    private val enrolled=MutableStateFlow(false)
+    val passwordEnabled=enrolled.asStateFlow()
+    private fun grant():SchoolGrant?=vault.read(GRANT_KEY).takeIf{it.isNotEmpty()}?.let{
+        Json.decodeFromString<SchoolGrant>(it)
+    }
+    private fun saveGrant(value:SchoolGrant?){
+        if(value==null)vault.erase(GRANT_KEY)
+        else vault.set(GRANT_KEY,Json.encodeToString(SchoolGrant.serializer(),value))
+        enrolled.value=value!=null
+    }
+    suspend fun password(number:String,secret:String)=withContext(Dispatchers.IO){
+        gate.withLock{
+            ensureLoaded()
+            val old=current.value
+            val value=SchoolGrant(number.trim(),secret)
+            require(old.mayEnroll() && value.matches(old)){"请使用与当前教务账号一致的学号，并检查密码格式"}
+            withContext(Dispatchers.Main.immediate){school.discard()}
+            saveGrant(value)
+            if(old.expired){
+                persist(old.copy(issue=LEGACY_EXPIRED,attempt=0,lastRecoveryAttempt=0))
+                schedule(current.value)
+            }
+        }
+    }
+    suspend fun forgetPassword()=withContext(Dispatchers.IO){
+        gate.withLock{
+            saveGrant(null)
+            withContext(Dispatchers.Main.immediate){school.discard()}
+        }
+    }
+
+    private val current=MutableStateFlow(AcademicSnapshot())
+    val state=current.asStateFlow()
+    private var loaded=false
+    private val task="personal-office-v1"
+    private fun schedule(value:AcademicSnapshot) {
+        val wm=WorkManager.getInstance(app)
+        if(!value.periodicAllowed()){wm.cancelUniqueWork(task);return}
+        val repeat=PeriodicWorkRequestBuilder<AcademicWorker>(3,TimeUnit.HOURS)
+            .setInitialDelay(20,TimeUnit.MINUTES).build()
+        wm.enqueueUniquePeriodicWork(task,ExistingPeriodicWorkPolicy.KEEP,repeat)
+    }
+    private fun ensureLoaded(){
+        if(loaded)return
+        current.value=runCatching {
+            vault.read(STORE_KEY).takeIf{it.isNotBlank()}?.let{Json.decodeFromString<AcademicSnapshot>(it)}?:AcademicSnapshot()
+        }.getOrElse{AcademicSnapshot(expired=true,issue="本机授权不可用，请清除后再登录")}
+        enrolled.value=vault.contains(GRANT_KEY)
+        loaded=true
+    }
+    suspend fun start()=withContext(Dispatchers.IO){
+        gate.withLock{
+            loaded=false
+            ensureLoaded()
+            schedule(current.value)
+        }
+    }
+    private fun persist(s:AcademicSnapshot) {
+        vault.set(STORE_KEY,Json.encodeToString(AcademicSnapshot.serializer(),s))
+        current.value=s
+    }
+    suspend fun automatic(enable:Boolean)=withContext(Dispatchers.IO){
+        gate.withLock {
+            ensureLoaded()
+            val old=current.value
+            require(old.linked && (!enable || !old.expired))
+            persist(old.copy(auto=enable))
+            schedule(current.value)
+        }
+    }
+
+    suspend fun recovery(enable:Boolean)=withContext(Dispatchers.IO){
+        gate.withLock{
+            ensureLoaded()
+            val old=current.value
+            require(old.linked)
+            if(!enable){
+                saveGrant(null)
+                withContext(Dispatchers.Main.immediate){school.discard()}
+            }
+            persist(old.copy(recover=enable))
+            schedule(current.value)
+        }
+    }
+
+    suspend fun refresh(login:Boolean=false,background:Boolean=false,continued:Boolean=false):String=withContext(Dispatchers.IO){
+        gate.withLock {
+            ensureLoaded()
+            val old=current.value
+            if(!login && (!old.linked || old.expired && !old.canRecover()))return@withLock "请先登录学校账号"
+            if(!login && school.interactive)return@withLock "请先完成学校验证"
+            val at=now()
+            if(background && (!old.auto || at-old.attempt in 0 until (30*MINUTE)))return@withLock "暂未到同步时间"
+            val cm=app.getSystemService(ConnectivityManager::class.java)
+            if(cm.activeNetwork?.let(cm::getNetworkCapabilities)?.usableForSchool()!=true)
+                return@withLock "请先连接可用网络，必要时连接校园网"
+            val slots=app.store.load().term.slots
+            var verified=false
+            var signIn:SignInResult?=null
+            var claimed=false
+            val fresh=try {
+                val jar=withContext(Dispatchers.Main.immediate){CookieManager.getInstance()}
+                val client=PersonalOffice(jar)
+                val result=withTimeoutOrNull(125_000){
+                    try {
+                        old.readWithRecovery(slots,at,login,client::read,client::recover)
+                    } catch(e:OfficeExpired){
+                        // A single missing grant never triggers a password submission.
+                        if(login || !old.canRecover() || !enrolled.value || school.interactive ||
+                            old.lastRecoveryAttempt>0 && at-old.lastRecoveryAttempt in 0 until 5*MINUTE)throw e
+                        if(grant()?.allowed(old)!=true)throw e
+                        signIn=school.signIn{
+                            withContext(Dispatchers.IO){
+                                val value=grant()?.takeIf{it.allowed(old)}?:return@withContext null
+                                // Persist the one-attempt latch BEFORE sending anything to the page.
+                                saveGrant(value.submitted())
+                                claimed=true
+                                value
+                            }
+                        }
+                        if(signIn==SignInResult.OFFLINE && !claimed)throw IOException()
+                        if(signIn!=SignInResult.SIGNED_IN)throw e
+                        old.readOffice(slots,at,client::read).copy(lastRecoveryAttempt=at,lastRecovered=at)
+                    }
+                }
+                    ?:throw IOException()
+                verified=true
+                result
+            }catch(e:CancellationException){throw e}
+            catch(_:OfficeExpired){
+                val issue=when(signIn){
+                    SignInResult.CHALLENGE_REQUIRED->CHALLENGE
+                    SignInResult.REJECTED_PASSWORD->{saveGrant(null);REJECTED}
+                    else->if(enrolled.value)INTERRUPTED else VERIFY_REQUIRED
+                }
+                old.copy(expired=true,attempt=at,issue=issue)
+            }
+            catch(_:OtherStudent){saveGrant(null);old.copy(expired=true,attempt=at,issue="账号或学期已变化，请先退出并清除旧账号")}
+            catch(_:Exception){
+                if(claimed)old.copy(expired=true,attempt=at,issue=INTERRUPTED)
+                else if(old.expired && old.canRecover() && !login)old.copy(attempt=at)
+                else old.copy(expired=old.expired || login,attempt=at,issue="暂时未能核对教务账号，请检查校园网和登录状态")
+            }
+            currentCoroutineContext().ensureActive()
+            val next=if(login && verified)fresh.copy(auto=true) else fresh
+            persist(next)
+            if(verified && (claimed || login && continued && old.issue==CHALLENGE)){
+                grant()?.takeIf{it.pending && it.matches(next)}?.let{saveGrant(it.verified())}
+            }else if(verified && enrolled.value && grant()?.pending==true){
+                // A later unrelated manual sign-in must not re-arm a failed password.
+                saveGrant(null)
+            }
+            if(!verified && next.expired && !login && (signIn!=null || enrolled.value))school.notifyUser()
+            schedule(next)
+            next.issue.ifBlank{if(next.lastRecovered==at)"已自动恢复登录并同步教务" else "已更新本科教务数据"}
+        }
+    }
+    suspend fun apply(s:AcademicSnapshot,preview:Data,exam:Boolean,ids:Set<String>)=withContext(Dispatchers.IO){
+        gate.withLock{
+            require(s==current.value){"教务数据已更新，请重新核对"}
+            app.store.update{it.acceptAcademic(preview,s,exam,ids)}
+        }
+    }
+
+    suspend fun clear()=withContext(Dispatchers.IO+NonCancellable){
+        gate.withLock {
+            saveGrant(null)
+            withContext(Dispatchers.Main.immediate){school.discard()}
+            vault.erase(STORE_KEY)
+            loaded=true
+            current.value=AcademicSnapshot()
+            schedule(current.value)
+            if(android.webkit.WebView.getCurrentWebViewPackage()!=null)clearBrowser()
+        }
+    }
+    internal suspend fun clearBrowser()=withContext(Dispatchers.Main.immediate){
+        val jar=CookieManager.getInstance()
+        suspendCancellableCoroutine<Unit>{cont->jar.removeAllCookies{if(cont.isActive)cont.resume(Unit)}}
+        WebStorage.getInstance().deleteAllData()
+        withContext(Dispatchers.IO){jar.flush()}
+    }
+    internal companion object {const val STORE_KEY="academic-snapshot-v1"}
+}
+
+class AcademicWorker(context:Context,params:WorkerParameters):CoroutineWorker(context,params){
+    override suspend fun doWork():Result=try{
+        applicationContext.mate.academic.refresh(background=true)
+        Result.success()
+    }catch(e:CancellationException){throw e}
+    catch(_:Exception){if(runAttemptCount<1)Result.retry()else Result.failure()}
+}
