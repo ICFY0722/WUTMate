@@ -81,6 +81,7 @@ import kotlinx.serialization.encodeToString
 }
 @Composable fun Schedule(u:Hub) {
     val d=u.d; val day=u.selectedDay; val mode=u.scheduleView
+    val office by u.app.academic.state.collectAsState()
     val start=monday(day)
     val days=when{
         mode!=0 -> listOf(day)
@@ -126,6 +127,11 @@ import kotlinx.serialization.encodeToString
             }
         }
     }) {
+        if(office.linked && (!office.expired || office.canRecover()))item {
+            Action("一键导入课表和考试",R.drawable.ic_import,Modifier.fillMaxWidth(),secondary=true){
+                u.work("正在查询课程和考试"){u.showOfficeImport()}
+            }
+        }
         if(d.iwut.fresh && d.iwut.entries.isNotEmpty() && d.iwutChanges().size>0)item {Sheet(pad=0){IwutMenu(u)}}
         if(d.term.monday==0L) item { Sheet(pad=0){MenuItem(R.drawable.ic_calendar_range,"设置学期首周","确认开学日期和上下课时间"){u.open(Dest.TERM)}} }
         val has=days.any { d.classes(it).isNotEmpty() || d.term.holidays.containsKey(it) }

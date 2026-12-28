@@ -23,6 +23,11 @@ import cn.wutmate.R
 import cn.wutmate.domain.*
 import kotlinx.coroutines.*
 
+internal suspend fun Hub.showOfficeImport(){
+    val summary=app.academic.refresh(oneTap=true)
+    if(unlocked)confirm("教务导入结果",summary,"查看课表"){go(1)}
+}
+
 @Composable internal fun AcademicMenu(u:Hub){
     val s by u.app.academic.state.collectAsState()
     MenuItem(R.drawable.ic_shield_check,"学校账号",s.status()){u.open(Dest.ACADEMIC)}
@@ -87,6 +92,14 @@ import kotlinx.coroutines.*
     }){
         item {
             FormBlock("武汉理工大学 · 本科教务"){
+                if(s.linked && (!s.expired || s.canRecover())){
+                    Action("一键导入课表和考试",R.drawable.ic_import,Modifier.fillMaxWidth()){
+                        u.work("正在查询课程和考试"){
+                            u.showOfficeImport()
+                        }
+                    }
+                    Note("查询本人本科教务，直接加入无冲突的新日程。已有记录不变，可在修改记录撤销。")
+                }
                 if(!s.linked || s.expired){
                     Body(when{
                         s.expired && s.canRecover()->"正在等待恢复教务登录。已保存的结果仍可查看。"
@@ -123,7 +136,7 @@ import kotlinx.coroutines.*
                 }
                 if(s.issue.isNotBlank() && !(s.expired && s.canRecover())){
                     Note(s.issue,color=colors.error)
-                    if(s.linked && !s.expired)LinkButton("重新验证学校账号"){login()}
+                    if(s.linked && !s.expired && (s.partialAuth || "认证" in s.issue))LinkButton("重新验证学校账号"){login()}
                 }
                 if(s.linked || s.expired || s.issue.isNotBlank()){
                     LinkButton("退出并清除教务缓存",colors.error){

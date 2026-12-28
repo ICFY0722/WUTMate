@@ -239,6 +239,7 @@ class UserFlowsTest {
             runBlocking{app.academic.start()}
             ui.runOnUiThread{hub.open(Dest.ACADEMIC)}
             waitFor("学校账号")
+            findRow("一键导入课表和考试")
             findRow("自动恢复登录");tap("自动恢复登录")
             ui.waitUntil(8000){!app.academic.state.value.recover}
             tap("自动恢复登录")

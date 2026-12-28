@@ -29,7 +29,10 @@ import kotlin.coroutines.resume
 
 /** Uses only this app's WebView cookie store, scoped to the HTTPS request URL.
  * No exported cookies, form inspection, password storage or automatic redirects. */
-private class PersonalOffice(private val jar:CookieManager) {
+private class PersonalOffice(private val jar:CookieManager,private val app:MateApp,private val oneTap:Boolean) {
+    private var student=""
+    private var term=""
+    private var portal:OfficePortal?=null
     private val http=OkHttpClient.Builder().callTimeout(16,TimeUnit.SECONDS).followRedirects(false)
         .followSslRedirects(false).retryOnConnectionFailure(false).build()
     suspend fun recover():Boolean=passiveOfficeSession {url->
@@ -45,16 +48,67 @@ private class PersonalOffice(private val jar:CookieManager) {
         }
     }
     suspend fun read(api:OfficeApi,fields:Map<String,String>):JsonObject {
+        if(api==OfficeApi.SELF){
+            val response=direct(api,fields)
+            val current=response["datas"] as? JsonObject
+            student=(current?.get("userId") as? JsonPrimitive)?.content.orEmpty().trim()
+            term=((current?.get("welcomeInfo") as? JsonObject)?.get("xnxqdm") as? JsonPrimitive)?.content.orEmpty().trim()
+            portal=null
+            return response
+        }
+        if(api==OfficeApi.GRADES || student.isEmpty() || term.isEmpty())return direct(api,fields)
+        suspend fun compatible():JsonObject {
+            if(app.academic.school.interactive)throw OfficeExpired()
+            val page=portal?:OfficePortal(app,oneTap).also{portal=it}
+            return page.read(api,term,student)
+        }
+        fun valid(data:JsonObject):Boolean{
+            val obj=data["datas"] as? JsonObject
+            return when(api){
+                OfficeApi.LESSONS,OfficeApi.TERM->{
+                    val key=if(api==OfficeApi.TERM)"cxxljc" else "cxxskcb"
+                    val rows=(obj?.get(key) as? JsonObject)?.get("rows") as? JsonArray
+                    rows!=null && (api!=OfficeApi.TERM || rows.isNotEmpty())
+                }
+                OfficeApi.EXAMS->listOfNotNull(data,obj).any{it["arranged"] is JsonArray || it["notArranged"] is JsonArray}
+                else->true
+            }
+        }
+        // Keep working JSON endpoints. If a module needs browser initialization,
+        // retry it once in its own official application under the same identity.
+        suspend fun primary()=if(oneTap)compatible() else direct(api,fields)
+        val firstError=try{
+            val result=primary()
+            if(valid(result))return result
+            OfficeProblem("教务未返回所需列表")
+        }catch(e:CancellationException){throw e}
+        catch(e:OtherStudent){throw e}
+        catch(e:Exception){e}
+        try{
+            val result=if(oneTap)direct(api,fields) else compatible()
+            if(valid(result))return result
+            throw OfficeProblem("教务未返回所需列表")
+        }catch(e:CancellationException){throw e}
+        catch(e:OtherStudent){throw e}
+        catch(e:Exception){
+            if(e is OfficeExpired && firstError is OfficeExpired)throw e
+            throw OfficeProblem(listOf(officeReason(firstError),officeReason(e)).distinct().joinToString("，"))
+        }
+    }
+
+    private suspend fun direct(api:OfficeApi,fields:Map<String,String>):JsonObject{
         val url=api.url
         val session=jar.getCookie(url)?.takeIf{it.isNotBlank()}?:throw OfficeExpired()
         val req=Request.Builder().url(url).header("Cookie",session)
             .header("Accept","application/json").header("Cache-Control","no-store")
             .header("X-Requested-With","XMLHttpRequest")
+            .header("Referer",if(api==OfficeApi.EXAMS)"https://$OFFICE_HOST$EXAM_PATH?forceCas=1" else OFFICE_HOME)
+        if(api!=OfficeApi.SELF)req.header("Origin","https://$OFFICE_HOST")
         if(api==OfficeApi.SELF)req.header("Fetch-Api","true")
         else req.post(FormBody.Builder().apply{fields.forEach{(k,v)->add(k,v)}}.build())
         return http.newCall(req.build()).readCancellable {response->
             if(response.code==401 || response.isRedirect)throw OfficeExpired()
-            if(!response.isSuccessful)throw IOException()
+            if(!response.isSuccessful)throw OfficeProblem("教务接口返回 HTTP ${response.code}")
             val body=response.body?:throw IOException()
             if(body.contentType()?.subtype=="html")throw OfficeExpired()
             require(body.contentLength()<=1_500_000 && !body.source().request(1_500_001))
@@ -157,7 +211,7 @@ class AcademicSync(private val app:MateApp) {
         }
     }
 
-    suspend fun refresh(login:Boolean=false,background:Boolean=false,continued:Boolean=false):String=withContext(Dispatchers.IO){
+    suspend fun refresh(login:Boolean=false,background:Boolean=false,continued:Boolean=false,oneTap:Boolean=false):String=withContext(Dispatchers.IO){
         gate.withLock {
             ensureLoaded()
             val old=current.value
@@ -174,7 +228,7 @@ class AcademicSync(private val app:MateApp) {
             var claimed=false
             val fresh=try {
                 val jar=withContext(Dispatchers.Main.immediate){CookieManager.getInstance()}
-                val client=PersonalOffice(jar)
+                val client=PersonalOffice(jar,app,oneTap)
                 val result=withTimeoutOrNull(125_000){
                     try {
                         old.readWithRecovery(slots,at,login,client::read,client::recover)
@@ -226,6 +280,16 @@ class AcademicSync(private val app:MateApp) {
             }
             if(!verified && next.expired && !login && (signIn!=null || enrolled.value))school.notifyUser()
             schedule(next)
+            if(oneTap && verified && !next.expired && (next.lessonTime==at || next.examTime==at)){
+                var plan:OfficeImport?=null
+                app.store.update{d->
+                    require(d.term.slots==slots){"节次已变化，请重新导入"}
+                    val batch=next.planImport(d)
+                    plan=batch
+                    d.importBoth(batch)
+                }
+                return@withLock listOfNotNull(plan?.summary(),next.issue.takeIf{it.isNotBlank()}).joinToString("\n")
+            }
             next.issue.ifBlank{if(next.lastRecovered==at)"已自动恢复登录并同步教务" else "已更新本科教务数据"}
         }
     }

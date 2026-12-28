@@ -21,6 +21,65 @@ class AcademicTest {
     private val call:OfficeCall={api,_->obj(payload.getValue(api))}
     private fun sync(s:AcademicSnapshot=source,at:Long=stamp,read:OfficeCall=call)=runBlocking{s.readOffice(defaultPeriods(),at,read)}
 
+    @Test fun oneTapAddsBothOnlyOnceAndCanUndo(){
+        val s=sync()
+        val d=Data()
+        val plan=s.planImport(d)
+        assertEquals(3,plan.lessons)
+        assertEquals(1,plan.exams)
+        assertEquals(1,plan.pending)
+        val next=d.importBoth(plan)
+        assertEquals(4,next.courses.size)
+        assertTrue(s.planImport(next).rows.isEmpty())
+        assertTrue(next.undo(next.revisions.single()).courses.isEmpty())
+        assertTrue(s.copy(expired=true).planImport(d).rows.isEmpty())
+        assertEquals(1,s.copy(lessonTime=stamp-1).planImport(d).rows.size)
+        assertEquals(3,s.copy(examTime=stamp-1).planImport(d).rows.size)
+    }
+    @Test fun conflictBetweenExamAndClassIsNotWritten(){
+        val s=sync()
+        val overlap=s.exams.first().copy(onDay=s.lessons.first().onDay,start=490,end=550)
+        val d=Data(courses=listOf(s.lessons.last().copy(id="mine",name="个人日程")))
+        val plan=s.copy(exams=listOf(overlap)).planImport(d)
+        assertEquals(3,plan.conflicts)
+        assertEquals(1,plan.rows.size)
+        assertEquals(2,d.importBoth(plan).courses.size)
+    }
+    @Test fun malformedRowDoesNotLoseOtherSections(){
+        val s=sync{api,fields->when(api){
+            OfficeApi.TERM->obj(payload.getValue(api).replace("2026-09-07 00:00:00","2026/9/7"))
+            OfficeApi.LESSONS->obj(payload.getValue(api).replace("[{","""[{"KCM":"晚课","SKXQ":2,"KSJC":12,"JSJC":13,"SKZC":"1"},{"""))
+            OfficeApi.EXAMS->obj("""{"datas":{"arranged":[{"KCH":"EX1","KSSJMS":"2026-12-5[周六] 9:00–11:00 考试"},{"KCM":"待定","KSSJMS":"2026-13-01 9:00-11:00"}]}}""")
+            else->call(api,fields)
+        }}
+        assertEquals(3,s.lessons.size)
+        assertEquals("EX1",s.exams.single().name)
+        assertEquals(1,s.unscheduled.size)
+        assertTrue(s.issue.contains("第 13 节"))
+        assertEquals(4,s.planImport(Data()).rows.size)
+    }
+    @Test fun moduleFailuresExplainCauseAndNeverExposePrivateResponses(){
+        val s=sync{api,fields->when(api){
+            OfficeApi.TERM->throw OfficeProblem("校历入口返回 HTTP 403")
+            OfficeApi.EXAMS->throw java.net.SocketTimeoutException("private example")
+            else->call(api,fields)
+        }}
+        assertTrue(s.issue.contains("403"))
+        assertTrue(s.issue.contains("考试 · 教务请求超时"))
+        assertFalse(s.issue.contains("private example"))
+        assertEquals(stamp,s.gradeTime)
+        assertThrows(OtherStudent::class.java){sync{api,fields->
+            if(api==OfficeApi.EXAMS)throw OtherStudent() else call(api,fields)
+        }}
+    }
+    @Test fun browserQueriesAreConfinedToSchoolModules(){
+        assertTrue(cn.wutmate.sources.officialPage(OFFICE_HOME,false))
+        assertFalse(cn.wutmate.sources.officialPage(OFFICE_HOME,true))
+        assertFalse(cn.wutmate.sources.officialPage(OFFICE_HOME.replace(OFFICE_HOST,"zhlgd.whut.edu.cn"),false))
+        assertThrows(IllegalArgumentException::class.java){cn.wutmate.sources.portalScript(false,term,"bad'input")}
+        assertFalse(cn.wutmate.sources.portalScript(false,term,"user").contains("if(true)"))
+    }
+
     private val callback=OFFICE_HOME+"&ticket=unit-test-only"
     @Test fun passiveGatewayOnlyReturnsToFixedService()=runBlocking<Unit>{
         val visited=mutableListOf<String>()

@@ -40,6 +40,47 @@ private suspend fun awaitCondition(timeout:Long=6000,predicate:()->Boolean) {
 
 @RunWith(AndroidJUnit4::class)
 class DeviceIntegrationTest {
+    @Test fun schoolApplicationsUseJsonAndVerifyIdentityOffline()=runBlocking<Unit>{
+        isolated()
+        val roleCount=java.util.concurrent.atomic.AtomicInteger()
+        val identityCount=java.util.concurrent.atomic.AtomicInteger()
+        val portal=cn.wutmate.sources.OfficePortal(app,true){ctx->
+            object:WebView(ctx){
+                override fun loadUrl(url:String){
+                    val original=webViewClient
+                    webViewClient=object:WebViewClient(){
+                        override fun onPageStarted(v:WebView,u:String,b:Bitmap?)=original.onPageStarted(v,u,b)
+                        override fun onPageFinished(v:WebView,u:String)=original.onPageFinished(v,u)
+                        override fun shouldInterceptRequest(v:WebView,r:WebResourceRequest):WebResourceResponse{
+                            val text=when{
+                                r.isForMainFrame->"""<!doctype html><script>
+                                  window.CACHE_DQXNXQ={XNXQDM:'2026-2027-1'};
+                                  window.jQuery={jwAjax:o=>o.success({arranged:[],notArranged:[{KCM:'待排'}]})};
+                                  </script>"""
+                                r.url.path!!.endsWith("currentUser.do")->{
+                                    identityCount.incrementAndGet()
+                                    """{"datas":{"userId":"lab-only","welcomeInfo":{"xnxqdm":"2026-2027-1"}}}"""
+                                }
+                                r.url.path!!.endsWith("changeAppRole.do")->{roleCount.incrementAndGet();"{}"}
+                                r.url.path!!.endsWith("cxxskcb.do")->"""{"timetableOk":true}"""
+                                r.url.path!!.endsWith("cxxljc.do")->"""{"calendarOk":true}"""
+                                else->"{}"
+                            }
+                            return WebResourceResponse(if(r.isForMainFrame)"text/html" else "application/json","utf-8",text.byteInputStream())
+                        }
+                    }
+                    super.loadUrl(url)
+                }
+            }
+        }
+        suspend fun read(api:OfficeApi)=portal.read(api,"2026-2027-1","lab-only")
+        assertTrue("timetableOk" in read(OfficeApi.LESSONS))
+        assertTrue("calendarOk" in read(OfficeApi.TERM))
+        assertTrue("arranged" in read(OfficeApi.EXAMS))
+        assertEquals(1,roleCount.get())
+        assertEquals(5,identityCount.get())
+    }
+
     @Test fun isolatedWebViewSingleSubmitAndChallengeHandoff()=runBlocking<Unit>{
         isolated()
         // No networking. Intercept all loads locally, including navigations and icons.
