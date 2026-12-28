@@ -300,7 +300,13 @@ class UserFlowsTest {
                 .setAction("cn.wutmate.OPEN")
                 .putExtra("ref",cn.wutmate.notify.Notifier.OFFICE_REF).putExtra("tab",4)
             val instrumentation=androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
-            ui.runOnIdle{instrumentation.callActivityOnNewIntent(target,open)}
+            // ActivityScenario tracks lifecycle callbacks by the original launch
+            // intent. Restore that identity after onNewIntent queues the route.
+            ui.runOnIdle{
+                val launch=target.intent
+                try{instrumentation.callActivityOnNewIntent(target,open)}
+                finally{target.intent=launch}
+            }
             waitFor("课表和考试变动")
             waitFor("考场 东楼 → 西楼")
             assertTrue(ui.runOnIdle{hub.containsSecret})
