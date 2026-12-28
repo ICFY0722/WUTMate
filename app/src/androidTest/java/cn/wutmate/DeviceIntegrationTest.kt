@@ -69,7 +69,12 @@ class DeviceIntegrationTest {
                             return WebResourceResponse(if(r.isForMainFrame)"text/html" else "application/json","utf-8",text.byteInputStream())
                         }
                     }
-                    super.loadUrl(url)
+                    val target=if(url==cn.wutmate.sources.EXAM_LOGIN){
+                        android.net.Uri.parse(url).getQueryParameter("service")!!.also{
+                            check(cn.wutmate.sources.officialPage(it,true) && it.endsWith("#/wdks"))
+                        }
+                    }else url
+                    super.loadUrl(target)
                 }
             }
         }

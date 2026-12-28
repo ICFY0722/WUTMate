@@ -44,6 +44,7 @@ internal suspend fun Hub.showOfficeImport(){
     ProtectSchool(u,r)
     val sync=u.app.academic
     val s=sync.state.collectAsState().value
+    if(r.id=="exams"){ExamAgenda(u,s);return}
     val report=s.gradeReport
     var term by remember{mutableStateOf<String?>(null)}
     var firstPass by remember{mutableStateOf(false)}
@@ -134,7 +135,7 @@ internal suspend fun Hub.showOfficeImport(){
             awaiting=false
         }
     }
-    var tab by rememberSaveable{mutableIntStateOf(0)}
+    var tab by rememberSaveable{mutableIntStateOf(if(r.id=="exam-review")1 else 0)}
     var reveal by remember{mutableStateOf(false)}
     val exam=tab==1
     val rows=when(tab){0->s.lessons;1->s.exams;else->emptyList()}
@@ -282,7 +283,7 @@ internal suspend fun Hub.showOfficeImport(){
                             if(s.grades.isNotEmpty())LinkButton(if(reveal)"隐藏成绩" else "查看成绩"){reveal=!reveal}
                         }else{
                             Body(if(exam)"已安排 ${rows.size} 场 · 待核实 ${s.unscheduled.size} 项" else "本学期共 ${rows.size} 个课次")
-                            if(!exam)Note("按教务周次和本机节次换算，调休及临时调整请核对校方通知。")
+                            if(!exam)Note(if(d.term.slots==defaultPeriods())"按本科教务 16 节作息换算，调休请核对校方通知。" else "按自定义作息换算，共 ${d.term.slots.size} 节。")
                             if(fresh.isNotEmpty()){
                                 Note("新记录 ${fresh.size} 条，冲突 ${conflict.size} 条。仅预选无冲突项。原课次不会自动移除。")
                                 Action("加入本机课表 · ${picked.size} 条",Modifier.fillMaxWidth(),enabled=picked.isNotEmpty()){
@@ -299,6 +300,10 @@ internal suspend fun Hub.showOfficeImport(){
                         }
                     }
                 }
+            }
+            if(tab==0 && s.skippedLessons.isNotEmpty()){
+                item{Heading("未能排入课表 · ${s.skippedLessons.size} 条")}
+                items(s.skippedLessons){name->Sheet{Body(name)}}
             }
             if(exam && s.unscheduled.isNotEmpty()){
                 item{Heading("时间待定或需核对")}

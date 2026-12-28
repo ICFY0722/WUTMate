@@ -60,7 +60,7 @@ private class PersonalOffice(private val jar:CookieManager,private val app:MateA
             portal=null
             return response
         }
-        if(api==OfficeApi.GRADES || student.isEmpty() || term.isEmpty())return direct(api,fields)
+        if(api==OfficeApi.GRADES || "pageNumber" in fields || student.isEmpty() || term.isEmpty())return direct(api,fields)
         suspend fun compatible():JsonObject {
             if(app.academic.school.interactive)throw OfficeExpired()
             val page=portal?:OfficePortal(app,oneTap).also{portal=it}
@@ -74,7 +74,7 @@ private class PersonalOffice(private val jar:CookieManager,private val app:MateA
                     val rows=(obj?.get(key) as? JsonObject)?.get("rows") as? JsonArray
                     rows!=null && (api!=OfficeApi.TERM || rows.isNotEmpty())
                 }
-                OfficeApi.EXAMS->listOfNotNull(data,obj).any{it["arranged"] is JsonArray || it["notArranged"] is JsonArray}
+                OfficeApi.EXAMS->data.examLists()!=null
                 else->true
             }
         }
@@ -212,6 +212,9 @@ class AcademicSync(private val app:MateApp) {
         gate.withLock{
             loaded=false
             ensureLoaded()
+            val saved=current.value
+            if(saved.linked && saved.auto && saved.timetableRevision<1)
+                persist(saved.copy(lastCalendarCheck=0,timetableRevision=1))
             schedule(current.value)
             catchUp()
         }
@@ -273,7 +276,7 @@ class AcademicSync(private val app:MateApp) {
             val cm=app.getSystemService(ConnectivityManager::class.java)
             val route=cm.activeNetwork?.let(cm::getNetworkCapabilities)
             if(background && (!old.auto || old.lastCalendarCheck>0 && at-old.lastCalendarCheck in 0 until
-                (if(route?.campusTransport()==true && (old.lessonTime!=old.lastCalendarCheck || old.examTime!=old.lastCalendarCheck))5*MINUTE else 30*MINUTE)))
+                (if(route?.campusTransport()==true && (old.partialLessons || old.lessonTime!=old.lastCalendarCheck || old.examTime!=old.lastCalendarCheck))5*MINUTE else 30*MINUTE)))
                 return@withLock "暂未到同步时间"
             if(route?.usableForSchool()!=true)
                 return@withLock "请先连接可用网络，必要时连接校园网"
@@ -325,7 +328,7 @@ class AcademicSync(private val app:MateApp) {
                 else old.copy(expired=old.expired || login,attempt=at,issue="暂时未能核对教务账号，请检查校园网和登录状态")
             }
             currentCoroutineContext().ensureActive()
-            val checked=fresh.copy(auto=fresh.auto || login && verified,lastCalendarCheck=at)
+            val checked=fresh.copy(timetableRevision=1,auto=fresh.auto || login && verified,lastCalendarCheck=at)
             val merged=if(verified && checked.canWriteCalendar(oneTap)){
                 try{commitCalendar(old,checked,slots,oneTap)}
                 catch(e:CancellationException){throw e}

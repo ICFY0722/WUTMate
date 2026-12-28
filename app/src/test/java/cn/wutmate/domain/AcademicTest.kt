@@ -60,17 +60,59 @@ class AcademicTest {
         assertEquals(1,plan.rows.size)
         assertEquals(2,d.importBoth(plan).courses.size)
     }
+    @Test fun schoolSectionsPaginationAndOddWeeks(){
+        val s=sync{api,fields->when(api){
+            OfficeApi.LESSONS->if("pageNumber" !in fields)
+                obj("""{"datas":{"cxxskcb":{"totalSize":2,"rows":[{"KCM":"晚课","SKXQ":2,"KSJC":14,"JSJC":16,"SKZC":"1-5周（单）"}]}}}""")
+            else{
+                assertEquals("2",fields["pageNumber"])
+                assertEquals("1",fields["pageSize"])
+                obj("""{"datas":{"cxxskcb":{"totalSize":2,"rows":[{"KCM":"下午","SKXQ":1,"KSJC":8,"JSJC":13,"SKZC":"01"}]}}}""")
+            }
+            else->call(api,fields)
+        }}
+        assertEquals("",s.issue)
+        assertEquals(4,s.lessons.size)
+        assertEquals(parseDay("2026-09-07"),s.calendarMonday)
+        assertEquals(listOf(1L,15L,29L),s.lessons.filter{it.start==1140 && it.end==1285}.map{it.onDay-s.calendarMonday})
+        assertEquals(1140,s.lessons.single{it.start==840}.end)
+        assertEquals(16,officePeriods(defaultPeriods()).size)
+        val custom=listOf(Period(360,410))
+        assertEquals(custom,officePeriods(custom))
+    }
+    @Test fun repeatedPageKeepsLastTimetableAndAllowsExamRefresh(){
+        val before=sync()
+        val later=sync(before,stamp+1){api,fields->if(api==OfficeApi.LESSONS)
+            obj(payload.getValue(api).replace("\"rows\":","\"totalSize\":2,\"rows\":")) else call(api,fields)}
+        assertEquals(before.lessons,later.lessons)
+        assertEquals(stamp,later.lessonTime)
+        assertTrue("分页" in later.issue)
+        assertEquals(stamp+1,later.examTime)
+    }
+    @Test fun examRowsSurviveBadSiblingAndHandleChineseTimes(){
+        val s=sync{api,fields->if(api==OfficeApi.EXAMS)
+            obj("""{"data":{"arranged":{"rows":[null,
+                {"KCM":"力学","KSSJMS":"2026年12月5日 星期六 09：00：00－11：00：00","ZWH":"08"},
+                {"KCM":"英语","KSRQ":"2026/12/06","KSSJ":"14:30","JSSJ":"16:30"},
+                {"KCM":"待查","KSSJMS":"2026-12-04 25:10-26:30"}]},"notArranged":{"rows":[{"KCM":"未排"}]}}}""")
+            else call(api,fields)}
+        assertEquals(listOf("力学","英语"),s.exams.map{it.name})
+        assertEquals(870,s.exams.last().start)
+        assertTrue("座位 08" in s.exams.first().memo)
+        assertEquals(3,s.unscheduled.size)
+        assertEquals(2,s.copy(auto=true).mergeCalendar(source,Data()).data.courses.count{it.exam})
+    }
     @Test fun malformedRowDoesNotLoseOtherSections(){
         val s=sync{api,fields->when(api){
             OfficeApi.TERM->obj(payload.getValue(api).replace("2026-09-07 00:00:00","2026/9/7"))
-            OfficeApi.LESSONS->obj(payload.getValue(api).replace("[{","""[{"KCM":"晚课","SKXQ":2,"KSJC":12,"JSJC":13,"SKZC":"1"},{"""))
+            OfficeApi.LESSONS->obj(payload.getValue(api).replace("[{","""[{"KCM":"晚课","SKXQ":2,"KSJC":17,"JSJC":18,"SKZC":"1"},{"""))
             OfficeApi.EXAMS->obj("""{"datas":{"arranged":[{"KCH":"EX1","KSSJMS":"2026-12-5[周六] 9:00–11:00 考试"},{"KCM":"待定","KSSJMS":"2026-13-01 9:00-11:00"}]}}""")
             else->call(api,fields)
         }}
         assertEquals(3,s.lessons.size)
         assertEquals("EX1",s.exams.single().name)
         assertEquals(1,s.unscheduled.size)
-        assertTrue(s.issue.contains("第 13 节"))
+        assertTrue(s.issue.contains("第 18 节"))
         assertEquals(4,s.planImport(Data()).rows.size)
     }
     @Test fun moduleFailuresExplainCauseAndNeverExposePrivateResponses(){
@@ -207,7 +249,7 @@ class AcademicTest {
         assertEquals("",s.issue)
         assertEquals(listOf("2026-09-08","2026-09-22","2026-09-29"),s.lessons.map{date(it.onDay).toString()})
         assertEquals(480,s.lessons.first().start)
-        assertEquals(580,s.lessons.first().end)
+        assertEquals(575,s.lessons.first().end)
         assertEquals(listOf("物理"),s.unscheduled)
         assertEquals(540,s.exams.single().start)
         assertEquals("教一",s.exams.first().place)

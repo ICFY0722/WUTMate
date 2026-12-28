@@ -10,14 +10,13 @@ private class Proposal(val remote:Course,val previous:OfficeLink?,val code:Strin
     val local=remote.copy(id=id)
     val link=OfficeLink(remote.id,local,code)
 }
-private fun Course.overlaps(other:Course)=onDay==other.onDay && start<other.end && end>other.start
 private fun Course.equivalent(other:Course)=exam==other.exam && name==other.name &&
     start==other.start && end==other.end && (place==other.place || place.isBlank() || other.place.isBlank())
 
 internal fun AcademicSnapshot.nextCheckDelay(at:Long,arrival:Boolean=false):Long{
     val elapsed=at-lastCalendarCheck
     if(lastCalendarCheck==0L || elapsed<0)return 0L
-    val incomplete=lessonTime!=lastCalendarCheck || examTime!=lastCalendarCheck
+    val incomplete=partialLessons || lessonTime!=lastCalendarCheck || examTime!=lastCalendarCheck
     val interval=when{
         incomplete && arrival->5*MINUTE
         incomplete->30*MINUTE
@@ -90,10 +89,10 @@ internal fun AcademicSnapshot.mergeCalendar(old:AcademicSnapshot,d:Data,explicit
     module(false,lessons,lessonTime==attempt)
     module(true,exams,examTime==attempt)
 
-    val byDay=proposals.groupBy{it.local.onDay}
+    // Both school events matter even if their times overlap. Keep manual edits protected.
     val safe=proposals.filter{p->
         val c=p.local
-        val blocked=d.conflicts(c).isNotEmpty() || byDay.getValue(c.onDay).any{it!==p && it.local.overlaps(c)}
+        val blocked=d.conflicts(c).any{links[it.course.id]?.saved!=it.course}
         if(blocked){held++;p.previous?.let{unresolved+=it.saved.id;ignored+=p.remote.id}}
         !blocked
     }
@@ -105,8 +104,10 @@ internal fun AcademicSnapshot.mergeCalendar(old:AcademicSnapshot,d:Data,explicit
     val label="新增 $count 个课次、$examsAdded 场考试，更新 ${before.size} 项"
     val updated=if(safe.isEmpty())d else d.revise("本科教务 · $label",before,after)
     for(p in safe)links[p.local.id]=p.link
+    val clashes=after.count{updated.conflicts(it).isNotEmpty()}
     val summary=buildList{
         add(if(safe.isEmpty())"本次没有新增或变更" else label)
+        if(clashes>0)add("$clashes 项时间重叠，已保留教务安排")
         if(held>0)add("$held 项冲突或无法匹配")
         if(ignored.size>held || unresolved.isNotEmpty())add("部分日程已保留本机安排")
         if(missing.isNotEmpty())add("${missing.size} 项校方未再返回，原日程已保留")

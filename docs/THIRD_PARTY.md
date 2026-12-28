@@ -38,3 +38,5 @@ GGUF 大模型不随 APK 或源码交付。下载前阅读[模型说明和上游
 1.4.0 参考了掌上吾理公开的[统一认证交互](https://github.com/TokenTeam/iwut/blob/cefa9014558cce4e6721aee5b651dbac0f8365e3/hooks/use-zhlgd-autologin.tsx)与校方登录页控件标识，独立实现本机授权、单次提交及原网页继续验证。使用 [Android Keystore](https://developer.android.com/privacy-and-security/keystore) 和 [WebView 消息端口](https://developer.android.com/reference/android/webkit/WebMessagePort)。理小伴与校方及上游团队没有官方集成关系。
 
 1.7.0 对照同一版本的[成绩字段](https://github.com/TokenTeam/iwut/blob/cefa9014558cce4e6721aee5b651dbac0f8365e3/services/grade-import.ts)与[教务通知行为](https://github.com/TokenTeam/iwut/blob/cefa9014558cce4e6721aee5b651dbac0f8365e3/services/academic-notifications.ts)，独立实现 Kotlin 成绩对比、占位符识别、分数更正与 Android 本机通知。
+
+1.9.0 核对了掌上吾理 cefa901 的[本科节次对照](https://github.com/TokenTeam/iwut/blob/cefa9014558cce4e6721aee5b651dbac0f8365e3/services/course-time.ts)和[考务认证入口](https://github.com/TokenTeam/iwut/blob/cefa9014558cce4e6721aee5b651dbac0f8365e3/services/exam-import/bachelor-import.ts)。第七节的显示值与分钟字段有 5 分钟差异，这里取显示值 13:15。实际作息以校方为准。周课表使用本项目的 Compose 组件独立实现。

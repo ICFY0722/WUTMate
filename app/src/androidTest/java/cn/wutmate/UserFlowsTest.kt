@@ -37,6 +37,28 @@ class UserFlowsTest {
         ui.waitForIdle()
     }
     private fun back(){ui.onNodeWithContentDescription("返回").performClick();ui.waitForIdle()}
+    @Test fun weeklyGridAndExamAgenda(){
+        val day=monday(today())
+        val a=Course(name="线性代数",onDay=day,start=480,end=575,place="西楼",memo="本科教务 · 第 1 至 2 节")
+        val b=Course(name="工程力学",onDay=day+9,start=540,end=660,exam=true,place="东楼",memo="本科教务考试 · 座位 08")
+        runBlocking{app.store.update{Data(courses=listOf(a,b))}}
+        tap("课表")
+        waitFor("线性代数")
+        ui.onNodeWithText("西楼").assertIsDisplayed()
+        tap("线性代数")
+        assertEquals(Dest.COURSE_INFO,ui.runOnIdle{hub.page.dest})
+        back()
+        tap("列表");waitFor("网格");tap("网格")
+        tap("考试安排")
+        waitFor("工程力学")
+        waitFor("本科教务考试 · 座位 08")
+        assertTrue(ui.runOnIdle{hub.containsSecret})
+        back()
+        ui.onNodeWithContentDescription("下一段日期").performClick()
+        ui.waitForIdle()
+        assertEquals(day+7,ui.runOnIdle{monday(hub.selectedDay)})
+        waitFor("考 · 工程力学")
+    }
     @Test fun tabsCalendarAndSettings(){
         tap("课表");tap("日视图")
         assertEquals(1,ui.runOnIdle{hub.scheduleView})

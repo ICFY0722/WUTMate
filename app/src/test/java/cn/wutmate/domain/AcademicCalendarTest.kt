@@ -112,7 +112,7 @@ class AcademicCalendarTest {
         assertTrue(extra in r.data.courses)
     }
 
-    @Test fun ambiguousRescheduleAndOverlappingNewEventsAreHeld(){
+    @Test fun ambiguousRescheduleIsHeldButOverlappingSchoolEventsAreVisible(){
         val week=a.copy(id="jw_week",onDay=day+7)
         val v=first.copy(lessons=listOf(a,week)).mergeCalendar(AcademicSnapshot(),Data())
         val later=listOf(week.copy(id="jw_e",onDay=day+21),week.copy(id="jw_f",onDay=day+28))
@@ -120,7 +120,8 @@ class AcademicCalendarTest {
         assertSame(v.data,r.data)
         assertEquals(2,r.state.reviewLocal.size)
         val both=first.copy(exams=listOf(b.copy(onDay=a.onDay))).mergeCalendar(AcademicSnapshot(),Data())
-        assertTrue(both.data.courses.isEmpty())
+        assertEquals(2,both.data.courses.size)
+        assertTrue("时间重叠" in both.message)
     }
 
     @Test fun distinctCourseCodesPreventUnrelatedReplacement(){

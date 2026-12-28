@@ -9,6 +9,7 @@ import kotlinx.serialization.json.*
 import java.net.URI
 
 internal const val EXAM_PATH="/jwapp/sys/wdkwapp/*default/index.do"
+internal const val EXAM_LOGIN="https://zhlgd.whut.edu.cn/tpass/login?service=https%3A%2F%2Fjwxt.whut.edu.cn%2Fjwapp%2Fsys%2Fwdkwapp%2F*default%2Findex.do%3FforceCas%3D1%23%2Fwdks"
 private const val EXAM_HOME="https://jwxt.whut.edu.cn$EXAM_PATH?forceCas=1#/wdks"
 internal fun officialPage(url:String,exam:Boolean)=schoolAddress(url) &&
     URI(url).let{it.host==OFFICE_HOST && it.rawPath==if(exam)EXAM_PATH else URI(OFFICE_HOME).rawPath}
@@ -79,13 +80,17 @@ internal class OfficePortal(private val app:Context,private val selectStudent:Bo
     suspend fun read(api:OfficeApi,term:String,id:String):JsonObject {
         val exam=api==OfficeApi.EXAMS
         require(exam || api==OfficeApi.LESSONS || api==OfficeApi.TERM)
-        val data=if(exam)query(true,term,id) else courses?:query(false,term,id).also{courses=it}
+        val data=if(exam){
+            // The exam application has its own CAS service. Use existing SSO only.
+            try{query(true,term,id,EXAM_LOGIN)}
+            catch(_:OfficeExpired){query(true,term,id,EXAM_HOME)}
+        }else courses?:query(false,term,id).also{courses=it}
         return if(exam)data else data[if(api==OfficeApi.TERM)"calendar" else "timetable"]?.jsonObject
             ?:throw OfficeProblem("本科应用未返回课表或校历")
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private suspend fun query(exam:Boolean,term:String,id:String):JsonObject=withContext(Dispatchers.Main.immediate){
+    private suspend fun query(exam:Boolean,term:String,id:String,entrance:String=OFFICE_HOME):JsonObject=withContext(Dispatchers.Main.immediate){
         val script=portalScript(exam,term,id,selectStudent)
         val label=if(exam)"考务" else "课表"
         val page=create(app)
@@ -110,7 +115,7 @@ internal class OfficePortal(private val app:Context,private val selectStudent:Bo
                     if(!schoolAddress(url)){error="校方跳转地址不受支持";v.stopLoading()}
                 }
                 override fun onPageFinished(v:WebView,url:String){
-                    if(url!=v.url)return
+                    if(url.substringBefore('#')!=v.url?.substringBefore('#'))return
                     if(url.startsWith("$AUTH_ORIGIN/"))error="认证"
                     ready=officialPage(url,exam)
                 }
@@ -121,7 +126,7 @@ internal class OfficePortal(private val app:Context,private val selectStudent:Bo
                     if(r.isForMainFrame)error="${label}入口连接失败"
                 }
             }
-            page.loadUrl(if(exam)EXAM_HOME else OFFICE_HOME)
+            page.loadUrl(entrance)
             withTimeoutOrNull(23_000){
                 var result:JsonObject?=null
                 while(result==null){

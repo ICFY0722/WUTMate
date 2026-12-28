@@ -83,6 +83,9 @@ import kotlinx.serialization.encodeToString
     val d=u.d; val day=u.selectedDay; val mode=u.scheduleView
     val office by u.app.academic.state.collectAsState()
     val start=monday(day)
+    var listView by rememberSaveable{mutableStateOf(false)}
+    val grid=mode==0 && !listView
+    val displayTerm=if(d.term.monday==0L && office.calendarMonday!=0L)d.term.copy(monday=office.calendarMonday) else d.term
     val days=when{
         mode!=0 -> listOf(day)
         start==monday(u.day) -> (u.day..start+6).toList()+(start until u.day).toList()
@@ -90,15 +93,15 @@ import kotlinx.serialization.encodeToString
     }
     val ym=YearMonth.from(date(day))
     val title=when(mode) {
-        0->d.term.weekLabel(day)
+        0->displayTerm.weekLabel(day)
         1->if(largeText)shortDate(day)else shortDate(day)+"  "+weekName(day)
         else -> "${ym.year}年${ym.monthValue}月"
     }
     val subtitle=when(mode){
         0->if(largeText)"${date(start).monthValue}.${date(start).dayOfMonth} — ${date(start+6).monthValue}.${date(start+6).dayOfMonth}"
             else "${shortDate(start)} — ${shortDate(start+6)}"
-        1->if(largeText)weekName(day)+" · "+d.term.weekLabel(day)else d.term.weekLabel(day)
-        else->d.term.weekLabel(day)
+        1->if(largeText)weekName(day)+" · "+displayTerm.weekLabel(day)else displayTerm.weekLabel(day)
+        else->displayTerm.weekLabel(day)
     }
     CalendarPage("课表",actions={
         if(u.day!=day) LinkButton("今天"){u.selectedDay=u.day}
@@ -106,19 +109,43 @@ import kotlinx.serialization.encodeToString
         IconTap(R.drawable.ic_settings_2,"课表设置"){u.open(Dest.TERM)}
         IconTap(R.drawable.ic_plus,"添加课程",colors.primary){u.open(Dest.COURSE,day=day)}
     },controls={
-        item { Tabs(listOf("周视图","日视图","月视图"),mode){u.scheduleView=it} }
-        item {
+        item { Tabs(listOf("周视图","日视图","月视图","考试安排"),mode){
+            if(it==3)u.open(Dest.ACADEMIC,id="exams") else u.scheduleView=it
+        } }
+        if(mode==0)item{
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Box(Modifier.weight(1f)){
+                    DateBar(day,7,if(displayTerm.monday==0L)"${date(start).year} 年" else title,subtitle){u.selectedDay=it}
+                }
+                LinkButton(if(grid)"列表" else "网格"){listView=!listView}
+            }
+            if(office.linked){
+                val review=office.issue.isNotBlank() || office.reviewLocal.isNotEmpty() || office.skippedLessons.isNotEmpty()
+                Row(Modifier.fillMaxWidth().clickable{u.open(Dest.ACADEMIC)}.heightIn(min=40.dp),
+                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
+                    Note("教务 ${office.lessons.size} 课次 · ${office.exams.size} 场考试",Modifier.weight(1f))
+                    Note(when{
+                        review->"待核对 ›"
+                        office.auto->"自动同步 ›"
+                        else->"同步已暂停 ›"
+                    },color=if(review)colors.error else colors.primary)
+                }
+            }
+        }
+        if(mode!=0)item {
             Sheet(pad=11) {
                 DateBar(day,when(mode){0->7;1->1;else->0},title,subtitle){u.selectedDay=it}
-                if(mode!=1) {
+                if(mode==2) {
                     Spacer(Modifier.height(6.dp))
                     CalendarStrip(day,mode==2,{i->d.courses.any { it.meets(i,d.term) }}){
                         u.selectedDay=it
-                        if(mode==0)u.scheduleView=1
                     }
                 }
             }
         }
+    }) {
+        val has=days.any { d.classes(it).isNotEmpty() || d.term.holidays.containsKey(it) }
+        if(grid && has)item{WeekGrid(u,office,start)}
         item {
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
                 LinkButton(if(largeText)"空闲"else "空闲时段"){u.open(Dest.FREE,day=day)}
@@ -126,8 +153,7 @@ import kotlinx.serialization.encodeToString
                 LinkButton(if(largeText)"记录"else "修改记录"){u.open(Dest.HISTORY)}
             }
         }
-    }) {
-        if(office.linked && (!office.expired || office.canRecover()))item {
+        if(office.linked && (!office.expired || office.canRecover()) && (mode!=0 || !office.auto))item {
             if(office.auto)LinkButton(if(office.issue.isNotBlank() || office.reviewLocal.isNotEmpty())"教务同步有待核对项" else "课表和考试已开启自动同步"){
                 u.open(Dest.ACADEMIC)
             }else Action("一键导入课表和考试",R.drawable.ic_import,Modifier.fillMaxWidth(),secondary=true){
@@ -135,15 +161,14 @@ import kotlinx.serialization.encodeToString
             }
         }
         if(d.iwut.fresh && d.iwut.entries.isNotEmpty() && d.iwutChanges().size>0)item {Sheet(pad=0){IwutMenu(u)}}
-        if(d.term.monday==0L) item { Sheet(pad=0){MenuItem(R.drawable.ic_calendar_range,"设置学期首周","确认开学日期和上下课时间"){u.open(Dest.TERM)}} }
-        val has=days.any { d.classes(it).isNotEmpty() || d.term.holidays.containsKey(it) }
+        if(displayTerm.monday==0L) item { Sheet(pad=0){MenuItem(R.drawable.ic_calendar_range,"设置学期首周","确认开学日期和上下课时间"){u.open(Dest.TERM)}} }
         if(!has) item {
             Sheet {
                 Blank(R.drawable.ic_calendar_plus,if(mode==0)"这一周没有课程" else "${dayTitle(day)}没有课程",
                     if(d.courses.isEmpty())"可从课表截图、Excel 或 PDF 开始，也可以手动添加。" else "试试切换日期，或查询空闲时段。","添加课程"){u.open(Dest.COURSE,day=day)}
                 Action("导入课表",R.drawable.ic_file_up,Modifier.fillMaxWidth()){u.open(Dest.IMPORT_COURSES)}
             }
-        } else items(days,key={it}) { i->
+        } else if(!grid)items(days,key={it}) { i->
             val rows=d.classes(i)
             val holiday=d.term.holidays[i]
             if(mode==0 && i==start && i<u.day && start==monday(u.day)) {

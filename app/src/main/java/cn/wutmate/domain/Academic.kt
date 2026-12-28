@@ -28,7 +28,8 @@ internal fun schoolAddress(url:String,home:Boolean=false):Boolean=runCatching {
     val protectedSources:List<String> = emptyList(),
     val changeAlerts:Boolean=true,val changes:List<OfficeChanges> = emptyList(),
     val gradeAlerts:Boolean=true,val gradeHistory:List<GradeUpdate> = emptyList(),
-    val retainedGrades:List<SchoolGrade> = emptyList()
+    val retainedGrades:List<SchoolGrade> = emptyList(),
+    val calendarMonday:Long=0,val skippedLessons:List<String> = emptyList(),val timetableRevision:Int=0
 ) {
     @kotlinx.serialization.Transient internal val gradeReport=GradeReport(grades)
     val linked get()=owner.isNotEmpty()
@@ -87,26 +88,59 @@ internal fun officeReason(e:Exception)=when(e){
 private fun JsonObject.maybeRows(key:String):List<JsonObject>{
     val data=get(key)?:return emptyList()
     if(data==JsonNull)return emptyList()
-    return if(data is JsonObject)data.rows("rows") else rows(key)
+    val rows=if(data is JsonObject)data.getValue("rows").jsonArray else data.jsonArray
+    require(rows.size<=500)
+    return rows.map{it as? JsonObject ?: JsonObject(emptyMap())}
 }
 private fun JsonObject.courseKey():String{
     val code=field("KCH")
     return if(code.isEmpty() || code=="-")"" else stableHash(code+"|"+field("KXH"))
 }
 
-private data class LessonBatch(val items:List<Course>,val skipped:Int,val lastSlot:Int)
+// School section numbers belong to the undergraduate timetable. Never rewrite local recurring events.
+internal fun officePeriods(slots:List<Period>)=if(slots!=defaultPeriods())slots else listOf(
+    Period(480,525),Period(530,575),Period(595,640),Period(645,690),
+    Period(695,740),Period(745,790),Period(795,830),Period(840,885),
+    Period(890,935),Period(940,985),Period(1005,1050),Period(1055,1100),
+    Period(1100,1140),Period(1140,1185),Period(1190,1235),Period(1240,1285)
+)
+private fun officeWeeks(raw:String):List<Int>{
+    if(raw.all{it=='0' || it=='1'}){
+        require(raw.length<=64 && '1' in raw)
+        return raw.indices.filter{raw[it]=='1'}.map{it+1}
+    }
+    require(raw.any{it in "周,-，、~至～—–"})
+    val suffix=Regex("""[（(]?([单双])周?[）)]?$""").find(raw)
+    val parity=when(suffix?.groupValues?.get(1)){"单"->1;"双"->2;else->0}
+    return requireNotNull(parseWeeks(suffix?.let{raw.take(it.range.first)}?:raw,52,parity))
+}
+private fun JsonObject.scheduleRows()=getValue("rows").jsonArray.also{require(it.size<=500)}
+    .map{it as? JsonObject ?: JsonObject(emptyMap())}
+private data class LessonBatch(val items:List<Course>,val skipped:List<String>,val lastSlot:Int,val first:Long)
 private suspend fun OfficeCall.lessons(id:String,term:String,slots:List<Period>,codes:MutableMap<String,String>):LessonBatch{
-    val timetable=this(OfficeApi.LESSONS,mapOf("XH" to id,"XNXQDM" to term)).module("cxxskcb")
-    val list=timetable.rows("rows")
-    val total=timetable.field("totalSize").toIntOrNull()
-    if(total!=null && total>list.size)throw OfficeProblem("教务只返回了部分课程")
-    if(list.isEmpty())return LessonBatch(emptyList(),0,0)
+    val fields=mapOf("XH" to id,"XNXQDM" to term)
+    val timetable=this(OfficeApi.LESSONS,fields).module("cxxskcb")
+    val list=timetable.scheduleRows().toMutableList()
+    val total=timetable.field("totalSize").toIntOrNull()?:list.size
+    val size=list.size
+    val seen=hashSetOf(list.toList())
+    var page=1
+    if(total !in size..500)throw OfficeProblem("课表总数异常")
+    while(list.size<total){
+        if(size==0 || ++page>25)throw OfficeProblem("教务只返回了部分课程")
+        val more=this(OfficeApi.LESSONS,fields+mapOf("pageNumber" to "$page","pageSize" to "$size")).module("cxxskcb")
+        val batch=more.scheduleRows()
+        if(batch.size!=minOf(size,total-list.size) || !seen.add(batch) ||
+            (more.field("totalSize").toIntOrNull()?:total)!=total)throw OfficeProblem("教务分页不完整，请稍后重试")
+        list+=batch
+    }
+    if(list.isEmpty())return LessonBatch(emptyList(),emptyList(),0,0)
     val week=this(OfficeApi.TERM,mapOf("XN" to term.substringBeforeLast('-'),"XQ" to term.substringAfterLast('-')))
     val start=week.module("cxxljc").rows("rows").firstOrNull()?.field("XQKSRQ").orEmpty()
     val date=Regex("""^(20\d\d)[-/年](\d{1,2})[-/月](\d{1,2})(?:日|[ T]|$)""").find(start)?.groupValues
     val first=date?.let{parseDay(it[1]+"-"+it[2].padStart(2,'0')+"-"+it[3].padStart(2,'0'))}
         ?.let(::monday)?:throw OfficeProblem("校历未返回有效的开学日期")
-    var skipped=0
+    val skipped=mutableListOf<String>()
     var lastSlot=0
     val result=mutableListOf<Course>()
     for(r in list){
@@ -114,38 +148,53 @@ private suspend fun OfficeCall.lessons(id:String,term:String,slots:List<Period>,
             val day=r.required("SKXQ").toInt()
             val a=r.required("KSJC").toInt()
             val b=r.required("JSJC").toInt()
-            val weeks=r.required("SKZC").trim()
+            val weeks=officeWeeks(r.required("SKZC"))
             if(b in (slots.size+1)..24)lastSlot=maxOf(lastSlot,b)
-            require(day in 1..7 && a in 1..slots.size && b in a..slots.size &&
-                weeks.length<=64 && weeks.all{it=='0'||it=='1'} && '1' in weeks)
+            require(day in 1..7 && a in 1..slots.size && b in a..slots.size)
             val base=Course(name=r.required("KCM"),place=r.field("JASMC"),teacher=r.field("SKJS"),
                 start=slots[a-1].start,end=slots[b-1].end,memo="本科教务 · 第 $a 至 $b 节")
-            weeks.indices.filter{weeks[it]=='1'}.map{
-                val stamp=first+7L*it+day-1
+            weeks.map{
+                val stamp=first+7L*(it-1)+day-1
                 require(stamp in 1..48000)
                 base.copy(onDay=stamp).stamped()
             }
-        }catch(_:IllegalArgumentException){skipped++;continue}
+        }catch(_:IllegalArgumentException){
+            val name=runCatching{r.field("KCM")}.getOrNull().orEmpty().ifBlank{"未命名课程"}
+            skipped+=name+" · 请核对周次、星期或节次"
+            continue
+        }
         if(result.size+batch.size>1600)throw OfficeProblem("课次数超出上限")
-        val code=r.courseKey()
+        val code=runCatching{r.courseKey()}.getOrDefault("")
         if(code.isNotEmpty())batch.forEach{codes[it.id]=code}
         result+=batch
     }
-    if(result.isEmpty() && skipped>0)throw OfficeProblem(if(lastSlot>0)"请在学期与作息补齐至第 $lastSlot 节" else "课程缺少有效的周次或节次")
-    return LessonBatch(result.distinctBy{it.id}.sortedWith(chronological),skipped,lastSlot)
+    return LessonBatch(result.distinctBy{it.id}.sortedWith(chronological),skipped,lastSlot,first)
 }
 
-private val examSlot=Regex("""^(20\d{2})[-年/](\d{1,2})[-月/](\d{1,2})日?\s*(?:\[[^\]]+]|[（(][^）)]+[）)])?\s*(\d{1,2}[:：]\d{2})\s*[-~至—–～]\s*(\d{1,2}[:：]\d{2})(?!\d)""")
+internal fun JsonObject.examLists():JsonObject?=listOfNotNull(this,this["datas"] as? JsonObject,this["data"] as? JsonObject)
+    .firstOrNull{obj->listOf("arranged","notArranged").any{key->
+        val entry=obj[key]
+        entry is JsonArray || (entry is JsonObject && entry["rows"] is JsonArray)
+    }}
+private val examSlot=Regex("""^(20\d{2})[-年/\.](\d{1,2})[-月/\.](\d{1,2})日?\s*(?:\[[^\]]+]|【[^】]+】|[（(][^）)]+[）)]|(?:星期|周)[一二三四五六日天])?\s*(\d{1,2}[:：]\d{2})(?:[:：]00)?\s*[-~至—–～－]\s*(\d{1,2}[:：]\d{2})(?:[:：]00)?(?![\d:：])""")
+private fun JsonObject.examTimeText():String{
+    val description=field("KSSJMS").replace('\u00a0',' ').replace('\u3000',' ')
+    if(examSlot.containsMatchIn(description))return description
+    val date=field("KSRQ")
+    val start=field("KSSJ")
+    val end=field("JSSJ")
+    if(start.isBlank() || end.isBlank())return description
+    val slot=if(date.isBlank())"$start-$end" else "$date $start-$end"
+    return if(examSlot.containsMatchIn(slot))slot else description
+}
 private suspend fun OfficeCall.exams(term:String,codes:MutableMap<String,String>):Pair<List<Course>,List<String>> {
     val raw=this(OfficeApi.EXAMS,mapOf("XNXQDM" to term))
-    val obj=if("arranged" in raw || "notArranged" in raw)raw else raw.obj("datas")
-    if(listOf("arranged","notArranged").none{obj[it] is JsonArray || obj[it] is JsonObject})
-        throw OfficeProblem("考务没有返回考试列表")
-    fun title(r:JsonObject)=r.field("KCM").ifBlank{r.field("KCH")}
+    val obj=raw.examLists()?:throw OfficeProblem("考务没有返回考试列表")
+    fun title(r:JsonObject)=runCatching{r.field("KCM").ifBlank{r.field("KCH")}}.getOrDefault("")
     val pending=obj.maybeRows("notArranged").map{title(it).ifBlank{"课程名称待核对"}}.toMutableList()
     val arranged=obj.maybeRows("arranged").mapNotNull {r->
         val name=title(r)
-        val time=r.field("KSSJMS")
+        val time=runCatching{r.examTimeText()}.getOrDefault("")
         val m=examSlot.find(time)?.groupValues
         val day=m?.let{parseDay(it[1]+"-"+it[2].padStart(2,'0')+"-"+it[3].padStart(2,'0'))}
         val start=m?.let{parseClock(it[4])}
@@ -154,10 +203,11 @@ private suspend fun OfficeCall.exams(term:String,codes:MutableMap<String,String>
             pending+=listOf(name.ifBlank{"课程名称待核对"},time).filter{it.isNotBlank()}.joinToString(" · ")
             return@mapNotNull null
         }
-        val seat=r.field("ZWH")
-        Course(name=name,exam=true,onDay=day,start=start,end=end,place=r.field("JASMC"),teacher=r.field("SKJS"),
+        fun optional(key:String)=runCatching{r.field(key)}.getOrDefault("")
+        val seat=optional("ZWH")
+        Course(name=name,exam=true,onDay=day,start=start,end=end,place=optional("JASMC"),teacher=optional("SKJS"),
             memo=if(seat.isBlank() || seat=="-")"本科教务考试" else "本科教务考试 · 座位 $seat").stamped().also{exam->
-                val code=r.courseKey()
+                val code=runCatching{r.courseKey()}.getOrDefault("")
                 if(code.isNotEmpty())codes[exam.id]=code
             }
     }
@@ -195,7 +245,7 @@ internal suspend fun AcademicSnapshot.readOffice(slots:List<Period>,at:Long,call
     val key=stableHash("office-user|"+id)
     if(linked && owner!=key)throw OtherStudent()
     val prior=if(sessionTerm==term)this else copy(lessons=emptyList(),exams=emptyList(),
-        unscheduled=emptyList(),lessonTime=0,examTime=0,links=emptyList(),codes=emptyMap(),partialLessons=false,
+        unscheduled=emptyList(),lessonTime=0,examTime=0,links=emptyList(),codes=emptyMap(),partialLessons=false,calendarMonday=0,skippedLessons=emptyList(),
         calendarAt=0,calendarSummary="",reviewLocal=emptyList(),protectedSources=emptyList())
     val identifiers=prior.codes.toMutableMap()
     var next=prior.copy(owner=key,term=sessionTerm,expired=false,attempt=at,issue="")
@@ -209,14 +259,17 @@ internal suspend fun AcademicSnapshot.readOffice(slots:List<Period>,at:Long,call
         catch(e:Exception){failed+=label;reasons+="$label · "+officeReason(e)}
     }
     part("课表"){
-        val rows=call.lessons(id,sessionTerm,slots,identifiers)
+        val rows=call.lessons(id,sessionTerm,officePeriods(slots),identifiers)
+        if(rows.skipped.isNotEmpty())next=next.copy(skippedLessons=rows.skipped,partialLessons=true)
         if(rows.items.isEmpty() && prior.lessons.isNotEmpty())throw OfficeProblem("本次课表为空，已保留上次结果")
-        next=next.copy(lessons=rows.items,lessonTime=at,partialLessons=rows.skipped>0)
-        if(rows.skipped>0)reasons+="课表 · 已跳过 ${rows.skipped} 条周次或节次不完整的课程"+if(rows.lastSlot>0)"，请在学期与作息补齐至第 ${rows.lastSlot} 节" else ""
+        next=next.copy(lessons=rows.items,lessonTime=at,partialLessons=rows.skipped.isNotEmpty(),
+            calendarMonday=rows.first,skippedLessons=rows.skipped)
+        if(rows.skipped.isNotEmpty())reasons+="课表 · 已跳过 ${rows.skipped.size} 条周次或节次不完整的课程"+if(rows.lastSlot>0)"，请在学期与作息补齐至第 ${rows.lastSlot} 节" else ""
     }
     part("考试"){
         val (rows,waiting)=call.exams(sessionTerm,identifiers)
-        require(rows.isNotEmpty() || prior.exams.isEmpty() || waiting.isNotEmpty())
+        if(rows.isEmpty() && prior.exams.isNotEmpty() && waiting.isEmpty())
+            throw OfficeProblem("考务本次返回空列表，已保留上次结果")
         next=next.copy(exams=rows,unscheduled=waiting,examTime=at)
     }
     part("成绩"){
